@@ -41,3 +41,7 @@ Start `send-create <https-signaling-url>` or `send-join <https-signaling-url>` a
 ## View a Windows screen from Android
 
 On Windows, run `assist-create <https-signaling-url>` or `assist-join <https-signaling-url>` from the interactive Windows desktop. In Android Devices, choose **View Windows screen** for the verified peer. Both operators compare and approve the session codes. Windows shares a short, low-resolution preview of its primary monitor using Windows PowerShell and System.Drawing. Stop it with Ctrl+C on Windows or **Stop viewing** on Android. This assistance preview is view-only.
+
+## Allow Windows keyboard and mouse input
+
+Run `control-create <https-signaling-url>` or `control-join <https-signaling-url>` and select **Control Windows** on Android. Compare the codes, approve the screen share, and type `enable input` locally to grant input for the session. The Android user can left-click, send printable text and use the four arrow keys, Backspace, Tab or Enter. Press **F12** on the Windows keyboard at any time to revoke input, or Ctrl+C in the companion terminal to stop the process. Windows may block input to elevated applications or protected desktops.

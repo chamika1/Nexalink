@@ -13,3 +13,6 @@ sha2 = "0.10"
 p256 = { version = "0.13", features = ["ecdh", "pkcs8", "ecdsa"] }
 rand_core = { version = "0.6", features = ["getrandom"] }
 base64 = "0.22"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = ["Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }

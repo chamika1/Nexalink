@@ -15,6 +15,7 @@ mod wire_handshake;
 #[cfg(test)]
 mod loopback_integration;
 mod connection_demo;
+mod remote_input;
 
 use connection_demo::Action;
 
@@ -36,6 +37,8 @@ fn main() -> std::process::ExitCode {
         [command, url] if command == "send-join" => connection_demo::run_webrtc(url, false, Action::SendFile),
         [command, url] if command == "assist-create" => connection_demo::run_webrtc(url, true, Action::ShareScreen),
         [command, url] if command == "assist-join" => connection_demo::run_webrtc(url, false, Action::ShareScreen),
+        [command, url] if command == "control-create" => connection_demo::run_webrtc(url, true, Action::ControlScreen),
+        [command, url] if command == "control-join" => connection_demo::run_webrtc(url, false, Action::ControlScreen),
         _ => {
             println!("Usage: nexalink-windows-agent listen <local-ip:port>");
             println!("       nexalink-windows-agent webrtc-create <https-signaling-url>");
@@ -45,6 +48,7 @@ fn main() -> std::process::ExitCode {
             println!("       nexalink-windows-agent location-create|location-join <https-signaling-url>");
             println!("       nexalink-windows-agent send-create|send-join <https-signaling-url>");
             println!("       nexalink-windows-agent assist-create|assist-join <https-signaling-url>");
+            println!("       nexalink-windows-agent control-create|control-join <https-signaling-url>");
             return if args.is_empty() { std::process::ExitCode::SUCCESS } else { std::process::ExitCode::FAILURE };
         }
     };
