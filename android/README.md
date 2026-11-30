@@ -10,7 +10,7 @@ The Kotlin and Jetpack Compose app opens to Devices, Chat and Location. Build an
 4. On the first device, paste the signed response and choose **Verify response and save device** within two minutes of creating the challenge. Repeat in the opposite direction so both devices save the verified peer.
 5. Open **Back to devices** to see saved devices. To revoke a saved identity, choose **Remove device** and confirm.
 
-Invitation QR codes can be displayed. Exchange text for this workflow. Each device stores its own trust registry. Location is a placeholder.
+Invitation QR codes can be displayed. Exchange text for this workflow. Each device stores its own trust registry.
 
 ## Check a Windows connection
 
@@ -23,4 +23,12 @@ After pairing, choose **Check internet connection** and enter the same HTTPS sig
 
 ## Chat over WebRTC
 
-Open **Chat**, choose a verified Windows device, write your message, and enter the same HTTPS signaling URL as the companion. Create or join a room started with the companion's `chat-create` or `chat-join` command. Compare the codes before sending. Each session carries one message and one reply.
+Open **Chat**, choose a verified Windows device, write your message, and enter the same HTTPS signaling URL as the companion. Create or join a room started with the companion's `chat-create` or `chat-join` command. Compare the codes before sending. After each reply, send another message or end the chat. The session lasts up to one minute.
+
+## Send a file to Windows
+
+Choose **Send file** on the verified device and select a file up to 8 MiB. Start the corresponding [file session on Windows](../desktop/README.md#receive-a-file-from-android), then compare the session codes and approve the transfer on both devices.
+
+## Share approximate location once
+
+Open **Location**, choose a verified Windows device, and grant approximate location permission if prompted. Start a matching location session on Windows and compare the session codes. Tap **Codes match. Share once** to get and send one approximate location fix. Enable location services if Android cannot get a fix.

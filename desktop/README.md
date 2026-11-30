@@ -24,4 +24,12 @@ Either device can create the WebRTC room. The desktop responds to the NexaLink i
 
 Use the same pairing and HTTPS signaling setup as the WebRTC connection check. Start the companion with `chat-create <https-signaling-url>` or `chat-join <https-signaling-url>`. On Android, open **Chat**, select your verified Windows device, enter a message, and create or join the room. After comparing the codes, approve chat in the Windows terminal and tap **Codes match. Send message** on Android.
 
-The terminal displays the received message and prompts for a reply. Enter the reply within 30 seconds. Android displays the reply and the session closes. Each session supports one message and reply, up to 4,096 UTF-8 bytes each. The apps keep no chat history.
+The terminal displays the received message and prompts for a reply. Enter each reply within 30 seconds. Android displays it and can send another message or end the chat. Messages and replies are limited to 4,096 UTF-8 bytes each. The session lasts up to one minute and closes if Android waits more than 20 seconds to send its next message. The apps keep no chat history after leaving the screen.
+
+## Receive a file from Android
+
+Use `file-create <https-signaling-url>` or `file-join <https-signaling-url>` on Windows. Enter a new destination path on a filesystem that supports hard links, such as NTFS. On Android, open the verified Windows device, choose **Send file**, select a file up to 8 MiB, and create or join the room. Compare the session codes before approving the transfer on both devices. Windows saves to the locally chosen path and leaves existing files intact.
+
+## Receive an approximate location
+
+Start `location-create <https-signaling-url>` or `location-join <https-signaling-url>`. On Android, choose **Location → Share once** for the verified Windows device. After local approval on both sides, the terminal shows one approximate location. Coordinates are rounded to three decimal places on Android before sending.

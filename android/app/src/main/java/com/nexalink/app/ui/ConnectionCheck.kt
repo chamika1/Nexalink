@@ -1,8 +1,18 @@
 package com.nexalink.app.ui
 
+import android.Manifest
 import android.content.ClipData
+import android.content.Context
+import android.content.pm.PackageManager
+import android.location.LocationManager
+import android.os.CancellationSignal
+import androidx.core.location.LocationManagerCompat
+import androidx.core.content.ContextCompat
 import android.content.ClipboardManager
 import android.os.SystemClock
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Arrangement
@@ -30,6 +40,12 @@ import com.nexalink.app.rtc.RtcStream
 import com.nexalink.app.security.TrustedPeerStore
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlin.coroutines.resume
+import kotlin.math.roundToInt
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
@@ -39,10 +55,23 @@ import java.net.InetAddress
 import java.net.InetSocketAddress
 
 @Composable
-internal fun ConnectionCheck(peer: TrustedPeerStore.Peer, internet: Boolean = false, chat: Boolean = false) {
+internal fun ConnectionCheck(peer: TrustedPeerStore.Peer, internet: Boolean = false, chat: Boolean = false, fileTransfer: Boolean = false, location: Boolean = false) {
     val context = LocalContext.current
+    var hasLocationPermission by remember {
+        mutableStateOf(context.checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION)
+            == PackageManager.PERMISSION_GRANTED)
+    }
+    val askLocation = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
+        hasLocationPermission = it
+    }
+    var selectedFile by remember { mutableStateOf<Uri?>(null) }
+    val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) {
+        selectedFile = it
+    }
     var message by remember { mutableStateOf("") }
-    var chatReply by remember { mutableStateOf<String?>(null) }
+    var conversation by remember { mutableStateOf(emptyList<String>()) }
+    var readyForMessage by remember { mutableStateOf(false) }
+    var nextMessage by remember { mutableStateOf<Channel<ChatAction>?>(null) }
     var signalingUrl by remember { mutableStateOf("") }
     var roomCode by remember { mutableStateOf("") }
     var invite by remember { mutableStateOf("") }
@@ -54,7 +83,10 @@ internal fun ConnectionCheck(peer: TrustedPeerStore.Peer, internet: Boolean = fa
     val scope = rememberCoroutineScope()
 
     DisposableEffect(Unit) {
-        onDispose { pending?.complete(false) }
+        onDispose {
+            pending?.complete(false)
+            nextMessage?.cancel()
+        }
     }
 
     fun start(create: Boolean) {
@@ -64,8 +96,11 @@ internal fun ConnectionCheck(peer: TrustedPeerStore.Peer, internet: Boolean = fa
         val portInput = port.toIntOrNull()
         val serverUrl = signalingUrl.trim()
         val privateCode = roomCode.trim()
+        val file = selectedFile
         val outgoing = message.trim().toByteArray()
-        chatReply = null
+        val actions = Channel<ChatAction>(1)
+        if (chat) nextMessage = actions
+        conversation = emptyList()
         invite = ""
         status = "Connecting…"
         scope.launch {
@@ -96,26 +131,89 @@ internal fun ConnectionCheck(peer: TrustedPeerStore.Peer, internet: Boolean = fa
                             )
                             check(material.peerId == peer.id)
                             val consent = SessionConsent()
-                            val capability = SessionCapability.CHAT
+                            val capability = when {
+                                fileTransfer -> SessionCapability.FILE_TRANSFER
+                                location -> SessionCapability.LOCATION
+                                else -> SessionCapability.CHAT
+                            }
                             consent.approve(peer.id, material.sessionId, capability, 60_000,
                                 SystemClock.elapsedRealtime(), approval.await())
                             fun allowed() = consent.allowed(peer.id, material.sessionId, capability,
                                 SystemClock.elapsedRealtime())
-                            check(allowed())
-                            val payload = if (chat) CHAT_REQUEST + outgoing else REQUEST
-                            SecureFrame.send(stream.output, material.outboundCipher, material.sessionId, payload)
-                            if (chat) withContext(Dispatchers.Main) { status = "Waiting for a reply…" }
-                            val reply = SecureFrame.receive(stream.input, material.inboundCipher, material.sessionId)
-                            check(allowed())
-                            val decoded = if (chat) decodeReply(reply) else null
-                            val valid = if (chat) decoded != null else reply.contentEquals(REPLY)
-                            if (valid) {
-                                SecureFrame.send(stream.output, material.outboundCipher, material.sessionId,
-                                    "nexalink-connection-received-v1".toByteArray())
-                                stream.finish()
-                                if (decoded != null) withContext(Dispatchers.Main) { chatReply = decoded }
+                            fun send(payload: ByteArray) {
+                                check(allowed())
+                                SecureFrame.send(stream.output, material.outboundCipher, material.sessionId, payload)
                             }
-                            valid
+                            fun receive(): ByteArray {
+                                check(allowed())
+                                return SecureFrame.receive(stream.input, material.inboundCipher, material.sessionId)
+                                    .also { check(allowed()) }
+                            }
+
+                            if (chat) {
+                                var action: ChatAction = ChatAction.Message(outgoing)
+                                while (action is ChatAction.Message) {
+                                    currentCoroutineContext().ensureActive()
+                                    val bytes = action.bytes
+                                    send(CHAT_REQUEST + bytes)
+                                    withContext(Dispatchers.Main) {
+                                        conversation = (conversation + "You: ${bytes.decodeToString()}").takeLast(20)
+                                        message = ""
+                                        status = "Waiting for a reply…"
+                                    }
+                                    val reply = checkNotNull(decodeReply(receive())) { "Invalid chat reply" }
+                                    currentCoroutineContext().ensureActive()
+                                    send(RECEIPT)
+                                    withContext(Dispatchers.Main) {
+                                        conversation = (conversation + "Windows: $reply").takeLast(20)
+                                        status = "Ready for the next message."
+                                        readyForMessage = true
+                                    }
+                                    val next = withTimeoutOrNull(20_000) { actions.receive() } ?: ChatAction.End
+                                    withContext(Dispatchers.Main) { readyForMessage = false }
+                                    action = next
+                                }
+                                send(CHAT_END)
+                                val ended = receive().contentEquals(CHAT_ENDED)
+                                if (ended) send(RECEIPT)
+                                stream.finish()
+                                ended
+                            } else if (fileTransfer) {
+                                val source = checkNotNull(file)
+                                checkNotNull(context.contentResolver.openInputStream(source)).use { input ->
+                                    send("nexalink-file-v1".toByteArray())
+                                    val buffer = ByteArray(32 * 1024)
+                                    var total = 0
+                                    while (true) {
+                                        currentCoroutineContext().ensureActive()
+                                        val size = input.read(buffer)
+                                        if (size < 0) break
+                                        if (size == 0) continue
+                                        total += size
+                                        require(total <= 8 * 1024 * 1024) { "File exceeds 8 MiB" }
+                                        send(byteArrayOf(1) + buffer.copyOf(size))
+                                        check(receive().contentEquals("nexalink-file-chunk-ok-v1".toByteArray()))
+                                    }
+                                    send("nexalink-file-end-v1".toByteArray())
+                                }
+                                val saved = receive().contentEquals("nexalink-file-saved-v1".toByteArray())
+                                if (saved) send(RECEIPT)
+                                stream.finish()
+                                saved
+                            } else if (location) {
+                                val coordinates = withTimeout(15_000) { approximateLocation(context) }
+                                send("nexalink-location-v1\u0000$coordinates".toByteArray())
+                                val received = receive().contentEquals("nexalink-location-received-v1".toByteArray())
+                                if (received) send(RECEIPT)
+                                stream.finish()
+                                received
+                            } else {
+                                send(REQUEST)
+                                val valid = receive().contentEquals(REPLY)
+                                if (valid) send(RECEIPT)
+                                stream.finish()
+                                valid
+                            }
                         }
                     } else {
                         val address = InetSocketAddress(InetAddress.getByName(addressInput), requireNotNull(portInput))
@@ -130,7 +228,9 @@ internal fun ConnectionCheck(peer: TrustedPeerStore.Peer, internet: Boolean = fa
                 }
                 status = when {
                     !confirmed -> "Unexpected connection response."
-                    chat -> "Encrypted reply received."
+                    chat -> "Encrypted chat ended."
+                    fileTransfer -> "Windows saved the encrypted transfer."
+                    location -> "Windows received your approximate location."
                     else -> "Encrypted connection check passed."
                 }
             } catch (error: kotlinx.coroutines.TimeoutCancellationException) {
@@ -142,6 +242,9 @@ internal fun ConnectionCheck(peer: TrustedPeerStore.Peer, internet: Boolean = fa
                     else "Connection check ended. Check the address, Windows listener, and approvals."
             } finally {
                 code = null
+                readyForMessage = false
+                nextMessage = null
+                actions.cancel()
                 pending = null
                 invite = ""
             }
@@ -149,17 +252,45 @@ internal fun ConnectionCheck(peer: TrustedPeerStore.Peer, internet: Boolean = fa
     }
 
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text(if (chat) "Chat with ${peer.name}" else "Check connection to ${peer.name}")
+        Text(when {
+            chat -> "Chat with ${peer.name}"
+            fileTransfer -> "Send a file to ${peer.name}"
+            location -> "Share approximate location with ${peer.name}"
+            else -> "Check connection to ${peer.name}"
+        })
+        if (location && !hasLocationPermission) {
+            Button(onClick = { askLocation.launch(Manifest.permission.ACCESS_COARSE_LOCATION) }) {
+                Text("Allow approximate location")
+            }
+        }
+        if (fileTransfer) {
+            Button(enabled = pending == null, onClick = { filePicker.launch(arrayOf("*/*")) }) {
+                Text(if (selectedFile == null) "Choose file (up to 8 MiB)" else "Choose another file")
+            }
+            if (selectedFile != null) Text("File selected")
+        }
         if (chat) {
             OutlinedTextField(message, { message = it.take(4096) }, label = { Text("Message") },
-                enabled = pending == null, modifier = Modifier.fillMaxWidth())
+                enabled = pending == null || readyForMessage, modifier = Modifier.fillMaxWidth())
+            if (readyForMessage) {
+                val bytes = message.trim().toByteArray()
+                Button(enabled = bytes.size in 1..4096, onClick = {
+                    if (nextMessage?.trySend(ChatAction.Message(bytes))?.isSuccess == true) {
+                        readyForMessage = false
+                    }
+                }) { Text("Send message") }
+                Button(onClick = {
+                    if (nextMessage?.trySend(ChatAction.End)?.isSuccess == true) readyForMessage = false
+                }) { Text("End chat") }
+            }
         }
         if (internet) {
             OutlinedTextField(signalingUrl, { signalingUrl = it.take(512) },
                 label = { Text("HTTPS signaling URL") }, singleLine = true,
                 enabled = pending == null, modifier = Modifier.fillMaxWidth())
             val ready = signalingUrl.startsWith("https://") && pending == null &&
-                (!chat || (message.isNotBlank() && message.trim().toByteArray().size <= 4096))
+                (!chat || (message.isNotBlank() && message.trim().toByteArray().size <= 4096)) &&
+                (!fileTransfer || selectedFile != null) && (!location || hasLocationPermission)
             Button(enabled = ready, onClick = { start(true) }) { Text("Create room") }
             OutlinedTextField(roomCode, { roomCode = it.take(128) },
                 label = { Text("Private room code") }, singleLine = true,
@@ -182,17 +313,27 @@ internal fun ConnectionCheck(peer: TrustedPeerStore.Peer, internet: Boolean = fa
         }
 
         code?.let { displayed ->
-            val action = if (chat) "chat and send your message" else "run the encrypted check"
+            val action = when {
+                chat -> "chat and send your message"
+                fileTransfer -> "send the selected file"
+                location -> "share your location once"
+                else -> "run the encrypted check"
+            }
             Text("Session code $displayed. Compare it with Windows before you $action.")
             Button(enabled = pending?.isCompleted == false, onClick = { pending?.complete(true) }) {
-                Text(if (chat) "Codes match. Send message" else "Codes match. Approve check")
+                Text(when {
+                    chat -> "Codes match. Send message"
+                    fileTransfer -> "Codes match. Send file"
+                    location -> "Codes match. Share once"
+                    else -> "Codes match. Approve check"
+                })
             }
             Button(enabled = pending?.isCompleted == false, onClick = { pending?.complete(false) }) {
                 Text("Decline")
             }
         }
         if (status.isNotBlank()) Text(status)
-        chatReply?.let { Text("Windows reply: $it") }
+        conversation.forEach { Text(it) }
     }
 }
 
@@ -209,3 +350,30 @@ private fun decodeReply(payload: ByteArray): String? {
     return payload.decodeToString(startIndex = CHAT_REPLY.size, throwOnInvalidSequence = true)
         .takeIf { it.isNotBlank() }
 }
+
+private sealed interface ChatAction {
+    data class Message(val bytes: ByteArray) : ChatAction
+    data object End : ChatAction
+}
+
+private val CHAT_END = "nexalink-chat-end-v1".toByteArray()
+private val CHAT_ENDED = "nexalink-chat-ended-v1".toByteArray()
+private val RECEIPT = "nexalink-connection-received-v1".toByteArray()
+
+private suspend fun approximateLocation(context: Context): String =
+    suspendCancellableCoroutine { continuation ->
+        val manager = checkNotNull(context.getSystemService(LocationManager::class.java))
+        val provider = listOf("fused", LocationManager.NETWORK_PROVIDER)
+            .firstOrNull { it in manager.getProviders(true) }
+            ?: error("Enable location services")
+        val cancellation = CancellationSignal()
+        continuation.invokeOnCancellation { cancellation.cancel() }
+        LocationManagerCompat.getCurrentLocation(manager, provider, cancellation, ContextCompat.getMainExecutor(context)) { fix ->
+            val coordinates = fix?.let {
+                val latitude = (it.latitude * 1000).roundToInt() / 1000.0
+                val longitude = (it.longitude * 1000).roundToInt() / 1000.0
+                "$latitude,$longitude"
+            }
+            continuation.resume(coordinates)
+        }
+    } ?: error("No location fix available")

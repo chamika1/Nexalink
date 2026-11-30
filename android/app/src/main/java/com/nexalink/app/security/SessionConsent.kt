@@ -1,7 +1,7 @@
 package com.nexalink.app.security
 
 /** Each capability requires separate consent scoped to one peer AND one session. */
-enum class SessionCapability { CHAT, LOCATION, SCREEN_VIEW, REMOTE_INPUT }
+enum class SessionCapability { CHAT, FILE_TRANSFER, LOCATION, SCREEN_VIEW, REMOTE_INPUT }
 
 data class CapabilityGrant(
     val capability: SessionCapability,

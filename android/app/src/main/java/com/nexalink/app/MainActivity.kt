@@ -83,8 +83,7 @@ private fun NexaLinkHome() {
                 }
                 HomeTab.LOCATION -> {
                     Text("Family Location", style = MaterialTheme.typography.headlineMedium)
-                    Text("Location sharing is OFF.")
-                    Text("Location permission is not requested by this prototype.")
+                    Column(modifier = Modifier.weight(1f)) { PairedDevices(location = true) }
                 }
             }
             Text("Prototype v0.1", style = MaterialTheme.typography.labelMedium)
@@ -93,10 +92,11 @@ private fun NexaLinkHome() {
 }
 
 @Composable
-private fun PairedDevices(chat: Boolean = false) {
+private fun PairedDevices(chat: Boolean = false, location: Boolean = false) {
     val context = LocalContext.current
     val store = remember(context) { TrustedPeerStore(context) }
     var peers by remember(store) { mutableStateOf(store.list()) }
+    var fileTransfer by remember { mutableStateOf(false) }
     var internetConnection by remember { mutableStateOf(false) }
     var connectionPeer by remember { mutableStateOf<TrustedPeerStore.Peer?>(null) }
     var selectedPeer by remember { mutableStateOf<TrustedPeerStore.Peer?>(null) }
@@ -109,19 +109,20 @@ private fun PairedDevices(chat: Boolean = false) {
         val connecting = connectionPeer
         if (connecting != null) {
             TextButton(onClick = { connectionPeer = null }) { Text("Back to trusted devices") }
-            ConnectionCheck(connecting, internetConnection, chat)
+            ConnectionCheck(connecting, internetConnection, chat, fileTransfer, location)
             return@Column
         }
         if (peers.isEmpty()) Text("No verified devices yet.")
         for (peer in peers) {
             Text(peer.name, style = MaterialTheme.typography.titleMedium)
             Text(peer.id)
-            if (chat) {
-                TextButton(onClick = { internetConnection = true; connectionPeer = peer }) { Text("Chat") }
+            if (chat || location) {
+                TextButton(onClick = { internetConnection = true; connectionPeer = peer }) { Text(if (chat) "Chat" else "Share once") }
                 continue
             }
-            TextButton(onClick = { internetConnection = true; connectionPeer = peer }) { Text("Check internet connection") }
-            TextButton(onClick = { internetConnection = false; connectionPeer = peer }) { Text("Check local connection") }
+            TextButton(onClick = { fileTransfer = false; internetConnection = true; connectionPeer = peer }) { Text("Check internet connection") }
+            TextButton(onClick = { fileTransfer = false; internetConnection = false; connectionPeer = peer }) { Text("Check local connection") }
+            TextButton(onClick = { fileTransfer = true; internetConnection = true; connectionPeer = peer }) { Text("Send file") }
             TextButton(onClick = { selectedPeer = peer }) { Text("Remove device") }
         }
         if (error) Text("Could not remove the device.")

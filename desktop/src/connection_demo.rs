@@ -5,6 +5,7 @@ use p256::pkcs8::{DecodePublicKey, EncodePublicKey};
 use rand_core::OsRng;
 use sha2::{Digest, Sha256};
 use std::io::{self, Read, Write};
+use std::path::{Path, PathBuf};
 use std::net::{SocketAddr, TcpListener};
 use std::time::Duration;
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
@@ -84,11 +85,23 @@ pub fn run(address: SocketAddr) -> io::Result<()> {
     drop(listener);
     socket.set_read_timeout(Some(Duration::from_secs(15)))?;
     socket.set_write_timeout(Some(Duration::from_secs(15)))?;
-    check_connection(&mut socket, &identity, &peer, false, false)
+    check_connection(&mut socket, &identity, &peer, false, Action::Check, None)
 }
 
-pub fn run_webrtc(url: &str, create: bool, chat: bool) -> io::Result<()> {
+#[derive(Clone, Copy)]
+pub enum Action { Check, Chat, ReceiveFile, ReceiveLocation }
+
+pub fn run_webrtc(url: &str, create: bool, action: Action) -> io::Result<()> {
     let Some((identity, peer)) = pair()? else { return Ok(()) };
+    let destination = if matches!(action, Action::ReceiveFile) {
+        let name = prompt("Save the received file to a new path: ")?;
+        if name.is_empty() {
+            return Err(invalid("a destination path is required"));
+        }
+        Some(PathBuf::from(name))
+    } else {
+        None
+    };
     let room = if create {
         if prompt("Save the verified device on Android. Type create when ready: ")? != "create" {
             return Ok(());
@@ -114,7 +127,7 @@ pub fn run_webrtc(url: &str, create: bool, chat: bool) -> io::Result<()> {
         writeln!(stream, "{room}")?;
         stream.flush()?;
     }
-    check_connection(&mut stream, &identity, &peer, true, chat)
+    check_connection(&mut stream, &identity, &peer, true, action, destination.as_deref())
 }
 
 struct Bridge {
@@ -151,42 +164,128 @@ fn check_connection(
     identity: &SigningKey,
     peer: &[u8],
     await_ack: bool,
-    chat: bool,
+    action: Action,
+    destination: Option<&Path>,
 ) -> io::Result<()> {
     let mut replay = HandshakeReplayGuard::new(8).map_err(io::Error::other)?;
     let mut channel = wire_handshake::respond(stream, identity, peer, &mut replay, |code| {
         let expected = format!("approve {code}");
-        let action = if chat { "chat" } else { "connection check" };
-        prompt(&format!("Session code {code}. Compare on Android, then type {expected} to approve {action}: "))
+        let label = match action {
+            Action::Check => "connection check",
+            Action::Chat => "chat",
+            Action::ReceiveFile => "file transfer",
+            Action::ReceiveLocation => "one-time location sharing",
+        };
+        prompt(&format!("Session code {code}. Compare on Android, then type {expected} to approve {label}: "))
             .is_ok_and(|input| input == expected)
     })?;
-    let request = channel.receive(stream)?;
-    if chat {
-        let message = request.strip_prefix(b"nexalink-chat-v1\0")
-            .ok_or_else(|| invalid("expected a chat message"))?;
-        let message = std::str::from_utf8(message).map_err(io::Error::other)?;
-        if message.trim().is_empty() || message.len() > 4096 {
-            return Err(invalid("invalid chat message"));
+    if matches!(action, Action::Chat) {
+        loop {
+            let request = channel.receive(stream)?;
+            if request == b"nexalink-chat-end-v1" {
+                channel.send(stream, b"nexalink-chat-ended-v1")?;
+                break;
+            }
+            let message = request.strip_prefix(b"nexalink-chat-v1\0")
+                .ok_or_else(|| invalid("expected a chat message"))?;
+            let message = std::str::from_utf8(message).map_err(io::Error::other)?;
+            if message.trim().is_empty() || message.len() > 4096 {
+                return Err(invalid("invalid chat message"));
+            }
+            // Debug formatting escapes terminal control characters.
+            println!("Android: {message:?}");
+            let reply = prompt("Your reply: ")?;
+            if reply.is_empty() || reply.len() > 4096 {
+                return Err(invalid("reply must contain 1–4096 UTF-8 bytes"));
+            }
+            let mut payload = b"nexalink-chat-reply-v1\0".to_vec();
+            payload.extend_from_slice(reply.as_bytes());
+            channel.send(stream, &payload)?;
+            require_receipt(&mut channel, stream)?;
+            println!("Encrypted reply delivered. Waiting for Android.");
         }
-        // Escape control characters before displaying untrusted terminal text.
-        println!("Android: {message:?}");
-        let reply = prompt("Your reply: ")?;
-        if reply.is_empty() || reply.len() > 4096 {
-            return Err(invalid("reply must contain 1–4096 UTF-8 bytes"));
+    } else if let Some(destination) = destination {
+        receive_file(&mut channel, stream, destination)?;
+    } else if matches!(action, Action::ReceiveLocation) {
+        let message = channel.receive(stream)?;
+        let coordinates = message.strip_prefix(b"nexalink-location-v1\0")
+            .ok_or_else(|| invalid("expected a location update"))?;
+        let (latitude, longitude) = std::str::from_utf8(coordinates).map_err(io::Error::other)?
+            .split_once(',').ok_or_else(|| invalid("invalid coordinates"))?;
+        let latitude: f64 = latitude.parse().map_err(io::Error::other)?;
+        let longitude: f64 = longitude.parse().map_err(io::Error::other)?;
+        if !(-90.0..=90.0).contains(&latitude) || !(-180.0..=180.0).contains(&longitude) {
+            return Err(invalid("coordinates out of range"));
         }
-        let mut payload = b"nexalink-chat-reply-v1\0".to_vec();
-        payload.extend_from_slice(reply.as_bytes());
-        channel.send(stream, &payload)?;
+        println!("Approximate Android location: {latitude:.3}, {longitude:.3}");
+        channel.send(stream, b"nexalink-location-received-v1")?;
     } else {
-        if request != b"nexalink-connection-check-v1" {
+        if channel.receive(stream)? != b"nexalink-connection-check-v1" {
             return Err(invalid("invalid connection check"));
         }
         channel.send(stream, b"nexalink-connection-ok-v1")?;
     }
-    if await_ack && channel.receive(stream)? != b"nexalink-connection-received-v1" {
-        return Err(invalid("invalid connection acknowledgement"));
+    if await_ack {
+        require_receipt(&mut channel, stream)?;
     }
     channel.close();
-    println!("{}", if chat { "Encrypted reply delivered." } else { "Encrypted connection check passed." });
+    println!("{}", match action {
+        Action::Check => "Encrypted connection check passed.",
+        Action::Chat => "Encrypted chat ended.",
+        Action::ReceiveFile => "Encrypted file transfer complete.",
+        Action::ReceiveLocation => "Location session ended.",
+    });
     Ok(())
+}
+
+fn require_receipt(
+    channel: &mut crate::approved_channel::ApprovedChannel,
+    stream: &mut impl Read,
+) -> io::Result<()> {
+    if channel.receive(stream)? != b"nexalink-connection-received-v1" {
+        return Err(invalid("invalid acknowledgement"));
+    }
+    Ok(())
+}
+
+const MAX_FILE_SIZE: usize = 8 * 1024 * 1024;
+
+fn receive_file(
+    channel: &mut crate::approved_channel::ApprovedChannel,
+    stream: &mut (impl Read + Write),
+    destination: &Path,
+) -> io::Result<()> {
+    if channel.receive(stream)? != b"nexalink-file-v1" {
+        return Err(invalid("expected a file transfer"));
+    }
+    // Stage in the destination directory, then publish without overwriting.
+    // The sender never controls a filesystem path.
+    let parent = destination.parent().ok_or_else(|| invalid("invalid destination path"))?;
+    let name = format!(".nexalink-{}.part", rand_core::RngCore::next_u64(&mut OsRng));
+    let temporary = parent.join(name);
+    let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(&temporary)?;
+    let transfer = (|| -> io::Result<()> {
+        let mut written = 0;
+        loop {
+            let data = channel.receive(stream)?;
+            if data == b"nexalink-file-end-v1" {
+                break;
+            }
+            let chunk = data.strip_prefix(b"\x01").ok_or_else(|| invalid("invalid file chunk"))?;
+            written += chunk.len();
+            if chunk.is_empty() || chunk.len() > 32 * 1024 || written > MAX_FILE_SIZE {
+                return Err(invalid("file exceeds transfer limits"));
+            }
+            file.write_all(chunk)?;
+            channel.send(stream, b"nexalink-file-chunk-ok-v1")?;
+        }
+        file.sync_all()?;
+        std::fs::hard_link(&temporary, destination)?;
+        Ok(())
+    })();
+    drop(file);
+    let cleanup = std::fs::remove_file(&temporary);
+    transfer?;
+    cleanup?;
+    channel.send(stream, b"nexalink-file-saved-v1")
 }
