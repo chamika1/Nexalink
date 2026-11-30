@@ -10,7 +10,7 @@ The Kotlin and Jetpack Compose app opens to Devices, Chat and Location. Build an
 4. On the first device, paste the signed response and choose **Verify response and save device** within two minutes of creating the challenge. Repeat in the opposite direction so both devices save the verified peer.
 5. Open **Back to devices** to see saved devices. To revoke a saved identity, choose **Remove device** and confirm.
 
-Invitation QR codes can be displayed. Exchange text for this workflow. Each device stores its own trust registry. Chat and location are placeholders.
+Invitation QR codes can be displayed. Exchange text for this workflow. Each device stores its own trust registry. Location is a placeholder.
 
 ## Check a Windows connection
 
@@ -20,3 +20,7 @@ Use **Devices → Check local connection** for the verified Windows peer once it
 ## Check a Windows connection over the internet
 
 After pairing, choose **Check internet connection** and enter the same HTTPS signaling service URL as the Windows peer. Create a room or join with the other device's private room code. Compare the session codes and approve the encrypted check. See the [Windows WebRTC walkthrough](../desktop/README.md#webrtc-companion-preview) for the companion commands.
+
+## Chat over WebRTC
+
+Open **Chat**, choose a verified Windows device, write your message, and enter the same HTTPS signaling URL as the companion. Create or join a room started with the companion's `chat-create` or `chat-join` command. Compare the codes before sending. Each session carries one message and one reply.
