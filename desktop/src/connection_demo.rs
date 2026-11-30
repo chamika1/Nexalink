@@ -89,9 +89,12 @@ pub fn run(address: SocketAddr) -> io::Result<()> {
 }
 
 #[derive(Clone, Copy)]
-pub enum Action { Check, Chat, ReceiveFile, ReceiveLocation }
+pub enum Action { Check, Chat, ReceiveFile, SendFile, ReceiveLocation, ShareScreen }
 
 pub fn run_webrtc(url: &str, create: bool, action: Action) -> io::Result<()> {
+    if matches!(action, Action::ShareScreen) && !cfg!(windows) {
+        return Err(invalid("screen sharing requires Windows"));
+    }
     let Some((identity, peer)) = pair()? else { return Ok(()) };
     let destination = if matches!(action, Action::ReceiveFile) {
         let name = prompt("Save the received file to a new path: ")?;
@@ -99,6 +102,13 @@ pub fn run_webrtc(url: &str, create: bool, action: Action) -> io::Result<()> {
             return Err(invalid("a destination path is required"));
         }
         Some(PathBuf::from(name))
+    } else if matches!(action, Action::SendFile) {
+        let path = PathBuf::from(prompt("Path of the file to send: ")?);
+        let metadata = std::fs::metadata(&path)?;
+        if !metadata.is_file() || metadata.len() > MAX_FILE_SIZE as u64 {
+            return Err(invalid("choose a regular file up to 8 MiB"));
+        }
+        Some(path)
     } else {
         None
     };
@@ -173,8 +183,9 @@ fn check_connection(
         let label = match action {
             Action::Check => "connection check",
             Action::Chat => "chat",
-            Action::ReceiveFile => "file transfer",
+            Action::ReceiveFile | Action::SendFile => "file transfer",
             Action::ReceiveLocation => "one-time location sharing",
+            Action::ShareScreen => "viewing your primary Windows screen",
         };
         prompt(&format!("Session code {code}. Compare on Android, then type {expected} to approve {label}: "))
             .is_ok_and(|input| input == expected)
@@ -204,8 +215,25 @@ fn check_connection(
             require_receipt(&mut channel, stream)?;
             println!("Encrypted reply delivered. Waiting for Android.");
         }
+    } else if matches!(action, Action::SendFile) {
+        send_file(&mut channel, stream, destination.ok_or_else(|| invalid("missing upload path"))?)?;
     } else if let Some(destination) = destination {
         receive_file(&mut channel, stream, destination)?;
+    } else if matches!(action, Action::ShareScreen) {
+        println!("Sharing the primary screen. Press Ctrl+C to stop.");
+        loop {
+            let request = channel.receive(stream)?;
+            if request == b"nexalink-screen-end-v1" {
+                channel.send(stream, b"nexalink-screen-ended-v1")?;
+                break;
+            }
+            if request != b"nexalink-screen-next-v1" {
+                return Err(invalid("invalid screen request"));
+            }
+            let mut payload = b"nexalink-screen-frame-v1\0".to_vec();
+            payload.extend_from_slice(&capture_primary_screen()?);
+            channel.send(stream, &payload)?;
+        }
     } else if matches!(action, Action::ReceiveLocation) {
         let message = channel.receive(stream)?;
         let coordinates = message.strip_prefix(b"nexalink-location-v1\0")
@@ -225,15 +253,16 @@ fn check_connection(
         }
         channel.send(stream, b"nexalink-connection-ok-v1")?;
     }
-    if await_ack {
+    if await_ack && !matches!(action, Action::SendFile) {
         require_receipt(&mut channel, stream)?;
     }
     channel.close();
     println!("{}", match action {
         Action::Check => "Encrypted connection check passed.",
         Action::Chat => "Encrypted chat ended.",
-        Action::ReceiveFile => "Encrypted file transfer complete.",
+        Action::ReceiveFile | Action::SendFile => "Encrypted file transfer complete.",
         Action::ReceiveLocation => "Location session ended.",
+        Action::ShareScreen => "Screen sharing ended.",
     });
     Ok(())
 }
@@ -288,4 +317,82 @@ fn receive_file(
     transfer?;
     cleanup?;
     channel.send(stream, b"nexalink-file-saved-v1")
+}
+
+fn send_file(
+    channel: &mut crate::approved_channel::ApprovedChannel,
+    stream: &mut (impl Read + Write),
+    source: &Path,
+) -> io::Result<()> {
+    if channel.receive(stream)? != b"nexalink-file-ready-v1" {
+        return Err(invalid("receiver did not approve the file transfer"));
+    }
+    let mut file = std::fs::File::open(source)?;
+    if !file.metadata()?.is_file() {
+        return Err(invalid("choose a regular file"));
+    }
+    channel.send(stream, b"nexalink-file-v1")?;
+    let mut buffer = vec![0; 1 + 32 * 1024];
+    buffer[0] = 1;
+    let mut total = 0;
+    loop {
+        let count = file.read(&mut buffer[1..])?;
+        if count == 0 {
+            break;
+        }
+        total += count;
+        if total > MAX_FILE_SIZE {
+            return Err(invalid("file exceeds 8 MiB"));
+        }
+        channel.send(stream, &buffer[..count + 1])?;
+        if channel.receive(stream)? != b"nexalink-file-chunk-ok-v1" {
+            return Err(invalid("invalid file chunk acknowledgement"));
+        }
+    }
+    channel.send(stream, b"nexalink-file-end-v1")?;
+    if channel.receive(stream)? != b"nexalink-file-saved-v1" {
+        return Err(invalid("receiver did not save the file"));
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn capture_primary_screen() -> io::Result<Vec<u8>> {
+    // The script is fixed. Only locally approved frame requests reach this code.
+    const SCRIPT: &str = r#"
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName System.Windows.Forms
+Add-Type -AssemblyName System.Drawing
+$bounds = [Windows.Forms.Screen]::PrimaryScreen.Bounds
+$scale = [Math]::Min(1, 320.0 / [Math]::Max($bounds.Width, $bounds.Height))
+$width = [Math]::Max(1, [int]($bounds.Width * $scale))
+$height = [Math]::Max(1, [int]($bounds.Height * $scale))
+$original = [Drawing.Bitmap]::new($bounds.Width, $bounds.Height)
+$graphics = [Drawing.Graphics]::FromImage($original)
+try {
+    $graphics.CopyFromScreen($bounds.Location, [Drawing.Point]::Empty, $bounds.Size)
+    $scaled = [Drawing.Bitmap]::new($original, $width, $height)
+    try {
+        $buffer = [IO.MemoryStream]::new()
+        try {
+            $scaled.Save($buffer, [Drawing.Imaging.ImageFormat]::Jpeg)
+            $buffer.WriteTo([Console]::OpenStandardOutput())
+        } finally { $buffer.Dispose() }
+    } finally { $scaled.Dispose() }
+} finally { $graphics.Dispose(); $original.Dispose() }
+"#;
+    let shell = PathBuf::from(std::env::var_os("SystemRoot").ok_or_else(|| invalid("Windows path unavailable"))?)
+        .join("System32").join("WindowsPowerShell").join("v1.0").join("powershell.exe");
+    let output = Command::new(shell)
+        .args(["-NoProfile", "-NonInteractive", "-Command", SCRIPT])
+        .output()?;
+    if !output.status.success() || !(1..=47_000).contains(&output.stdout.len()) {
+        return Err(io::Error::other("could not capture the primary Windows screen"));
+    }
+    Ok(output.stdout)
+}
+
+#[cfg(not(windows))]
+fn capture_primary_screen() -> io::Result<Vec<u8>> {
+    Err(invalid("screen sharing requires Windows"))
 }

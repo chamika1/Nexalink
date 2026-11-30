@@ -19,3 +19,19 @@ The app initiator sends encrypted `nexalink-file-v1` after both sides approve fi
 ## One-time location sharing
 
 After approving location sharing, the app initiator sends encrypted UTF-8 `nexalink-location-v1`, a NUL byte, and comma-separated latitude and longitude rounded to three decimal places. The responder validates the coordinate ranges, displays the result locally and sends `nexalink-location-received-v1`. The initiator returns `nexalink-connection-received-v1` before the session closes. Each share requires a new approval.
+
+### Windows-to-Android file transfer
+
+The Android receiver sends encrypted `nexalink-file-ready-v1` after approval and preparing a pending Downloads entry. Windows then sends the same header, chunks and end marker as in the other direction. Android publishes the entry only after all chunks arrive and sends `nexalink-file-saved-v1` as the final frame. The file name is chosen locally by the Android user.
+
+### Android-to-Android location
+
+The receiving phone acts as the application handshake responder regardless of which phone created the WebRTC room. After explicit approval, it sends encrypted `nexalink-location-ready-v1`. The sharing phone waits for that readiness message before retrieving a location fix, then uses the same coordinate payload and receipts used for Windows.
+
+## Android screen preview
+
+The sharing phone initiates the app handshake. After both sides approve, the viewer requests each frame with encrypted `nexalink-screen-next-v1`. The sharing phone asks for Android MediaProjection consent before capturing any frame. It responds with the encrypted UTF-8 prefix `nexalink-screen-frame-v1`, a NUL byte and a JPEG no larger than 47,000 bytes, with a maximum dimension of 320 pixels.
+
+The viewer ends with `nexalink-screen-end-v1`; the sharing phone returns `nexalink-screen-ended-v1` and expects a receipt. The view lasts at most 25 seconds after the first frame, within the existing 60-second approval grant. Malformed frames, capture stop, or transport closure end the session.
+
+The Windows assistance preview uses the same screen frames. Android initiates the app handshake and requests frames, and the Windows companion acts as responder and screen source. Windows captures its primary screen only after explicit approval in its terminal.

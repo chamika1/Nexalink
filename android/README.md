@@ -32,3 +32,21 @@ Choose **Send file** on the verified device and select a file up to 8 MiB. Start
 ## Share approximate location once
 
 Open **Location**, choose a verified Windows device, and grant approximate location permission if prompted. Start a matching location session on Windows and compare the session codes. Tap **Codes match. Share once** to get and send one approximate location fix. Enable location services if Android cannot get a fix.
+
+## Receive a file from Windows
+
+On Android 10 or newer, choose **Receive file** for the verified Windows device and enter a name for the file in Downloads. Start a matching Windows `send-create` or `send-join` session. After comparing codes and approving on both devices, Android publishes the file to Downloads when the transfer completes. The 8 MiB limit applies in both directions.
+
+## Share approximate location with a paired Android phone
+
+Pair the two phones in both directions. In **Location**, one phone chooses **Share once with Android** and the other chooses **Receive from Android**. Either phone can create the WebRTC room, and the other joins with its code. After comparing session codes, approve on both phones. The sharing device takes one approximate fix and the receiving device displays the coordinates for that session.
+
+## Share a screen with another Android phone
+
+Pair both phones. Open the verified peer under **Devices**, choose **Share screen with Android** on one phone and **View Android screen** on the other, then create or join an internet room. Both people compare and approve the session code. The sharing phone also approves the Android system screen-capture prompt.
+
+The viewer receives a low-resolution encrypted preview for up to 25 seconds after the first frame. Leave the screen or use **Stop sharing** or **Stop viewing** to end the preview. Android's screen-capture controls also stop capture. The viewer receives screen images with no input-control capability.
+
+## View the Windows companion screen
+
+In **Devices**, select **View Windows screen** for the verified PC. Create or join the room using the matching [Windows assistance commands](../desktop/README.md#view-a-windows-screen-from-android). Both users must approve. Android displays a short read-only Windows screen preview.

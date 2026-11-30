@@ -65,6 +65,45 @@ internal object WireHandshake {
         confirmCode
     )
 
+    fun respondWithKeystore(
+        input: InputStream,
+        output: OutputStream,
+        peer: TrustedPeerStore.Peer,
+        confirmCode: (String) -> String?
+    ): AuthenticatedSessionMaterial {
+        val reader = DataInputStream(input)
+        val writer = DataOutputStream(output)
+        val localIdentity = DeviceIdentityStore().publicKey().encoded
+        val pinnedIdentity = Base64.getUrlDecoder().decode(peer.publicKey)
+        require(reader.readBytesExactly(magic.size).contentEquals(magic)) { "Invalid handshake version" }
+        val remoteNonce = reader.readBytesExactly(32)
+        val remoteEphemeral = reader.readField(2048)
+        val ephemeral = SessionCrypto.ephemeralKeyPair()
+        val nonce = ByteArray(32).also(SecureRandom()::nextBytes)
+        val transcript = SessionTranscript(
+            pinnedIdentity, localIdentity, remoteEphemeral, ephemeral.public.encoded,
+            remoteNonce, nonce
+        )
+        val transcriptBytes = transcript.bytes()
+        val signature = Base64.getUrlDecoder().decode(SessionAuthenticator().sign(transcript))
+        writer.write(magic)
+        writer.write(nonce)
+        writer.writeField(ephemeral.public.encoded, 2048)
+        writer.writeField(signature, 256)
+        writer.flush()
+
+        val remoteSignature = reader.readField(256)
+        require(SessionAuthenticator.verifySignature(pinnedIdentity, transcriptBytes, remoteSignature)) {
+            "Peer signature does not match the pinned identity"
+        }
+        val code = requireNotNull(confirmCode(transcript.verificationCode())) { "Session declined" }
+        return AuthenticatedSessionFactory.establish(
+            hexDigest(transcriptBytes, "", false), peer.id, transcript,
+            localIdentity, pinnedIdentity, ephemeral, remoteEphemeral,
+            signature, remoteSignature, false, code
+        )
+    }
+
     private fun DataInputStream.readBytesExactly(size: Int): ByteArray =
         ByteArray(size).also { readFully(it) }
 

@@ -1,6 +1,15 @@
 package com.nexalink.app.ui
 
 import android.Manifest
+import android.app.Activity
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.media.projection.MediaProjectionManager
+import androidx.compose.foundation.Image
+import androidx.compose.ui.graphics.asImageBitmap
+import com.nexalink.app.screen.ScreenCaptureService
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.coroutines.delay
 import android.content.ClipData
 import android.content.Context
 import android.content.pm.PackageManager
@@ -10,6 +19,7 @@ import androidx.core.location.LocationManagerCompat
 import androidx.core.content.ContextCompat
 import android.content.ClipboardManager
 import android.os.SystemClock
+import android.os.Build
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -35,6 +45,7 @@ import com.nexalink.app.security.SessionConsent
 import com.nexalink.app.security.SessionCapability
 import com.nexalink.app.security.WireHandshake
 import com.nexalink.app.protocol.SecureFrame
+import com.nexalink.app.protocol.receiveDownload
 import com.nexalink.app.rtc.Rendezvous
 import com.nexalink.app.rtc.RtcStream
 import com.nexalink.app.security.TrustedPeerStore
@@ -55,8 +66,43 @@ import java.net.InetAddress
 import java.net.InetSocketAddress
 
 @Composable
-internal fun ConnectionCheck(peer: TrustedPeerStore.Peer, internet: Boolean = false, chat: Boolean = false, fileTransfer: Boolean = false, location: Boolean = false) {
+internal fun ConnectionCheck(
+    peer: TrustedPeerStore.Peer,
+    internet: Boolean = false,
+    chat: Boolean = false,
+    fileTransfer: Boolean = false,
+    location: Boolean = false,
+    receiving: Boolean = false,
+    phoneLocation: Boolean = false,
+    screen: Boolean = false,
+    windowsScreen: Boolean = false
+) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var preview by remember { mutableStateOf<Bitmap?>(null) }
+    var capturePermission by remember { mutableStateOf<CompletableDeferred<ScreenCaptureService>?>(null) }
+    val stopViewing = remember { AtomicBoolean(false) }
+    val capturePicker = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        capturePermission?.let { permission ->
+            val data = result.data
+            if (result.resultCode == Activity.RESULT_OK && data != null && !permission.isCompleted) {
+                try {
+                    val startup = ScreenCaptureService.begin(context, result.resultCode, data)
+                    startup.invokeOnCompletion { error ->
+                        if (error != null) permission.completeExceptionally(error)
+                    }
+                    scope.launch {
+                        try { permission.complete(startup.await()) }
+                        catch (error: Exception) { permission.completeExceptionally(error) }
+                    }
+                } catch (error: Exception) {
+                    permission.completeExceptionally(error)
+                }
+            } else {
+                permission.completeExceptionally(IllegalStateException("Screen capture declined"))
+            }
+        }
+    }
     var hasLocationPermission by remember {
         mutableStateOf(context.checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION)
             == PackageManager.PERMISSION_GRANTED)
@@ -64,6 +110,8 @@ internal fun ConnectionCheck(peer: TrustedPeerStore.Peer, internet: Boolean = fa
     val askLocation = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
         hasLocationPermission = it
     }
+    var downloadName by remember { mutableStateOf("") }
+    var receivedCoordinates by remember { mutableStateOf<String?>(null) }
     var selectedFile by remember { mutableStateOf<Uri?>(null) }
     val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) {
         selectedFile = it
@@ -80,12 +128,13 @@ internal fun ConnectionCheck(peer: TrustedPeerStore.Peer, internet: Boolean = fa
     var code by remember { mutableStateOf<String?>(null) }
     var status by remember { mutableStateOf("") }
     var pending by remember { mutableStateOf<CompletableDeferred<Boolean>?>(null) }
-    val scope = rememberCoroutineScope()
-
     DisposableEffect(Unit) {
         onDispose {
             pending?.complete(false)
             nextMessage?.cancel()
+            capturePermission?.cancel()
+            if (screen && !receiving && capturePermission != null) ScreenCaptureService.stop(context)
+            stopViewing.set(true)
         }
     }
 
@@ -97,6 +146,10 @@ internal fun ConnectionCheck(peer: TrustedPeerStore.Peer, internet: Boolean = fa
         val serverUrl = signalingUrl.trim()
         val privateCode = roomCode.trim()
         val file = selectedFile
+        val name = downloadName.trim()
+        receivedCoordinates = null
+        stopViewing.set(false)
+        preview = null
         val outgoing = message.trim().toByteArray()
         val actions = Channel<ChatAction>(1)
         if (chat) nextMessage = actions
@@ -126,13 +179,16 @@ internal fun ConnectionCheck(peer: TrustedPeerStore.Peer, internet: Boolean = fa
                         }
                         RtcStream(context, create).use { stream ->
                             withTimeout(180_000) { stream.negotiate(server, room) }
-                            val material = WireHandshake.initiateWithKeystore(
-                                stream.input, stream.output, peer, confirm
-                            )
+                            val material = if ((location || (screen && !windowsScreen)) && receiving) {
+                                WireHandshake.respondWithKeystore(stream.input, stream.output, peer, confirm)
+                            } else {
+                                WireHandshake.initiateWithKeystore(stream.input, stream.output, peer, confirm)
+                            }
                             check(material.peerId == peer.id)
                             val consent = SessionConsent()
                             val capability = when {
                                 fileTransfer -> SessionCapability.FILE_TRANSFER
+                                screen -> SessionCapability.SCREEN_VIEW
                                 location -> SessionCapability.LOCATION
                                 else -> SessionCapability.CHAT
                             }
@@ -178,6 +234,61 @@ internal fun ConnectionCheck(peer: TrustedPeerStore.Peer, internet: Boolean = fa
                                 if (ended) send(RECEIPT)
                                 stream.finish()
                                 ended
+                            } else if (screen && receiving) {
+                                var started = 0L
+                                while (!stopViewing.get() &&
+                                    (started == 0L || SystemClock.elapsedRealtime() - started < 25_000)) {
+                                    currentCoroutineContext().ensureActive()
+                                    send(SCREEN_NEXT)
+                                    val bitmap = decodeScreenFrame(receive())
+                                    if (started == 0L) started = SystemClock.elapsedRealtime()
+                                    withContext(Dispatchers.Main) {
+                                        preview = bitmap
+                                        status = "Viewing shared screen"
+                                    }
+                                    delay(750)
+                                }
+                                send(SCREEN_END)
+                                val stopped = receive().contentEquals(SCREEN_ENDED)
+                                if (stopped) send(RECEIPT)
+                                stream.finish()
+                                stopped
+                            } else if (screen) {
+                                val first = receive()
+                                check(first.contentEquals(SCREEN_NEXT))
+                                val permission = CompletableDeferred<ScreenCaptureService>()
+                                withContext(Dispatchers.Main) {
+                                    capturePermission = permission
+                                    val manager = checkNotNull(context.getSystemService(MediaProjectionManager::class.java))
+                                    capturePicker.launch(manager.createScreenCaptureIntent())
+                                }
+                                val capture = withTimeout(20_000) { permission.await() }
+                                try {
+                                    withContext(Dispatchers.Main) { status = "Sharing screen. Leave this screen to stop." }
+                                    send(SCREEN_FRAME + capture.frame())
+                                    while (true) {
+                                        val command = receive()
+                                        if (command.contentEquals(SCREEN_END)) break
+                                        check(command.contentEquals(SCREEN_NEXT))
+                                        currentCoroutineContext().ensureActive()
+                                        send(SCREEN_FRAME + capture.frame())
+                                    }
+                                    send(SCREEN_ENDED)
+                                    val stopped = receive().contentEquals(RECEIPT)
+                                    stream.finish()
+                                    stopped
+                                } finally {
+                                    ScreenCaptureService.stop(context)
+                                }
+                            } else if (fileTransfer && receiving) {
+                                check(Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q)
+                                val job = currentCoroutineContext()
+                                receiveDownload(context, name, ::send, ::receive) {
+                                    job.ensureActive()
+                                    check(allowed())
+                                }
+                                stream.finish()
+                                true
                             } else if (fileTransfer) {
                                 val source = checkNotNull(file)
                                 checkNotNull(context.contentResolver.openInputStream(source)).use { input ->
@@ -200,10 +311,19 @@ internal fun ConnectionCheck(peer: TrustedPeerStore.Peer, internet: Boolean = fa
                                 if (saved) send(RECEIPT)
                                 stream.finish()
                                 saved
+                            } else if (location && receiving) {
+                                send(LOCATION_READY)
+                                val coordinates = decodeCoordinates(receive())
+                                send(LOCATION_RECEIVED)
+                                check(receive().contentEquals(RECEIPT))
+                                stream.finish()
+                                withContext(Dispatchers.Main) { receivedCoordinates = coordinates }
+                                true
                             } else if (location) {
+                                if (phoneLocation) check(receive().contentEquals(LOCATION_READY))
                                 val coordinates = withTimeout(15_000) { approximateLocation(context) }
                                 send("nexalink-location-v1\u0000$coordinates".toByteArray())
-                                val received = receive().contentEquals("nexalink-location-received-v1".toByteArray())
+                                val received = receive().contentEquals(LOCATION_RECEIVED)
                                 if (received) send(RECEIPT)
                                 stream.finish()
                                 received
@@ -229,8 +349,11 @@ internal fun ConnectionCheck(peer: TrustedPeerStore.Peer, internet: Boolean = fa
                 status = when {
                     !confirmed -> "Unexpected connection response."
                     chat -> "Encrypted chat ended."
+                    screen -> "Screen sharing ended."
+                    fileTransfer && receiving -> "File saved to Downloads."
                     fileTransfer -> "Windows saved the encrypted transfer."
-                    location -> "Windows received your approximate location."
+                    location && receiving -> "Approximate location received."
+                    location -> "Your paired device received your approximate location."
                     else -> "Encrypted connection check passed."
                 }
             } catch (error: kotlinx.coroutines.TimeoutCancellationException) {
@@ -242,6 +365,12 @@ internal fun ConnectionCheck(peer: TrustedPeerStore.Peer, internet: Boolean = fa
                     else "Connection check ended. Check the address, Windows listener, and approvals."
             } finally {
                 code = null
+                if (screen && !receiving && capturePermission != null) {
+                    capturePermission?.cancel()
+                    ScreenCaptureService.stop(context)
+                    capturePermission = null
+                }
+                if (screen) preview = null
                 readyForMessage = false
                 nextMessage = null
                 actions.cancel()
@@ -253,17 +382,25 @@ internal fun ConnectionCheck(peer: TrustedPeerStore.Peer, internet: Boolean = fa
 
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(when {
+            screen && receiving -> "View ${peer.name}'s screen"
+            screen -> "Share screen with ${peer.name}"
             chat -> "Chat with ${peer.name}"
+            fileTransfer && receiving -> "Receive a file from ${peer.name}"
             fileTransfer -> "Send a file to ${peer.name}"
+            location && receiving -> "Receive approximate location from ${peer.name}"
             location -> "Share approximate location with ${peer.name}"
             else -> "Check connection to ${peer.name}"
         })
-        if (location && !hasLocationPermission) {
+        if (location && !receiving && !hasLocationPermission) {
             Button(onClick = { askLocation.launch(Manifest.permission.ACCESS_COARSE_LOCATION) }) {
                 Text("Allow approximate location")
             }
         }
-        if (fileTransfer) {
+        if (fileTransfer && receiving) {
+            OutlinedTextField(downloadName, { downloadName = it.take(128) },
+                label = { Text("Save as in Downloads") }, singleLine = true,
+                enabled = pending == null, modifier = Modifier.fillMaxWidth())
+        } else if (fileTransfer) {
             Button(enabled = pending == null, onClick = { filePicker.launch(arrayOf("*/*")) }) {
                 Text(if (selectedFile == null) "Choose file (up to 8 MiB)" else "Choose another file")
             }
@@ -290,7 +427,8 @@ internal fun ConnectionCheck(peer: TrustedPeerStore.Peer, internet: Boolean = fa
                 enabled = pending == null, modifier = Modifier.fillMaxWidth())
             val ready = signalingUrl.startsWith("https://") && pending == null &&
                 (!chat || (message.isNotBlank() && message.trim().toByteArray().size <= 4096)) &&
-                (!fileTransfer || selectedFile != null) && (!location || hasLocationPermission)
+                (!fileTransfer || if (receiving) downloadName.isNotBlank() else selectedFile != null) &&
+                (!location || receiving || hasLocationPermission)
             Button(enabled = ready, onClick = { start(true) }) { Text("Create room") }
             OutlinedTextField(roomCode, { roomCode = it.take(128) },
                 label = { Text("Private room code") }, singleLine = true,
@@ -314,16 +452,24 @@ internal fun ConnectionCheck(peer: TrustedPeerStore.Peer, internet: Boolean = fa
 
         code?.let { displayed ->
             val action = when {
+                screen && receiving -> "view the shared screen"
+                screen -> "share your screen"
                 chat -> "chat and send your message"
+                fileTransfer && receiving -> "receive the file"
                 fileTransfer -> "send the selected file"
+                location && receiving -> "receive one approximate location"
                 location -> "share your location once"
                 else -> "run the encrypted check"
             }
-            Text("Session code $displayed. Compare it with Windows before you $action.")
+            Text("Session code $displayed. Compare it with ${peer.name} before you $action.")
             Button(enabled = pending?.isCompleted == false, onClick = { pending?.complete(true) }) {
                 Text(when {
+                    screen && receiving -> "Codes match. View screen"
+                    screen -> "Codes match. Share screen"
                     chat -> "Codes match. Send message"
+                    fileTransfer && receiving -> "Codes match. Receive file"
                     fileTransfer -> "Codes match. Send file"
+                    location && receiving -> "Codes match. Receive location"
                     location -> "Codes match. Share once"
                     else -> "Codes match. Approve check"
                 })
@@ -333,7 +479,15 @@ internal fun ConnectionCheck(peer: TrustedPeerStore.Peer, internet: Boolean = fa
             }
         }
         if (status.isNotBlank()) Text(status)
+        if (screen && !receiving && capturePermission?.isCompleted == true) {
+            Button(onClick = { ScreenCaptureService.stop(context) }) { Text("Stop sharing") }
+        }
+        preview?.let { image ->
+            Image(image.asImageBitmap(), contentDescription = "Shared screen", modifier = Modifier.fillMaxWidth())
+            Button(onClick = { stopViewing.set(true) }) { Text("Stop viewing") }
+        }
         conversation.forEach { Text(it) }
+        receivedCoordinates?.let { Text("Approximate location: $it") }
     }
 }
 
@@ -377,3 +531,33 @@ private suspend fun approximateLocation(context: Context): String =
             continuation.resume(coordinates)
         }
     } ?: error("No location fix available")
+
+private val LOCATION_READY = "nexalink-location-ready-v1".toByteArray()
+private val LOCATION_RECEIVED = "nexalink-location-received-v1".toByteArray()
+private val LOCATION_PREFIX = "nexalink-location-v1\u0000".toByteArray()
+
+private fun decodeCoordinates(payload: ByteArray): String {
+    require(payload.size <= 64 && payload.copyOf(LOCATION_PREFIX.size).contentEquals(LOCATION_PREFIX))
+    val coordinates = payload.decodeToString(startIndex = LOCATION_PREFIX.size, throwOnInvalidSequence = true)
+    val parts = coordinates.split(',')
+    require(parts.size == 2)
+    val latitude = requireNotNull(parts[0].toDoubleOrNull())
+    val longitude = requireNotNull(parts[1].toDoubleOrNull())
+    require(latitude in -90.0..90.0 && longitude in -180.0..180.0)
+    return "$latitude, $longitude"
+}
+
+private val SCREEN_NEXT = "nexalink-screen-next-v1".toByteArray()
+private val SCREEN_END = "nexalink-screen-end-v1".toByteArray()
+private val SCREEN_ENDED = "nexalink-screen-ended-v1".toByteArray()
+private val SCREEN_FRAME = "nexalink-screen-frame-v1\u0000".toByteArray()
+
+private fun decodeScreenFrame(payload: ByteArray): Bitmap {
+    val length = payload.size - SCREEN_FRAME.size
+    require(length in 1..47_000 && payload.copyOf(SCREEN_FRAME.size).contentEquals(SCREEN_FRAME))
+    val dimensions = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeByteArray(payload, SCREEN_FRAME.size, length, dimensions)
+    require(dimensions.outWidth in 1..320 && dimensions.outHeight in 1..320 &&
+        dimensions.outMimeType == "image/jpeg")
+    return checkNotNull(BitmapFactory.decodeByteArray(payload, SCREEN_FRAME.size, length))
+}

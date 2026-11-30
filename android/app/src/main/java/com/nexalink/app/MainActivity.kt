@@ -1,6 +1,7 @@
 package com.nexalink.app
 
 import android.os.Bundle
+import android.os.Build
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.Arrangement
@@ -96,6 +97,10 @@ private fun PairedDevices(chat: Boolean = false, location: Boolean = false) {
     val context = LocalContext.current
     val store = remember(context) { TrustedPeerStore(context) }
     var peers by remember(store) { mutableStateOf(store.list()) }
+    var windowsScreen by remember { mutableStateOf(false) }
+    var screenSharing by remember { mutableStateOf(false) }
+    var receiving by remember { mutableStateOf(false) }
+    var phoneLocation by remember { mutableStateOf(false) }
     var fileTransfer by remember { mutableStateOf(false) }
     var internetConnection by remember { mutableStateOf(false) }
     var connectionPeer by remember { mutableStateOf<TrustedPeerStore.Peer?>(null) }
@@ -109,20 +114,49 @@ private fun PairedDevices(chat: Boolean = false, location: Boolean = false) {
         val connecting = connectionPeer
         if (connecting != null) {
             TextButton(onClick = { connectionPeer = null }) { Text("Back to trusted devices") }
-            ConnectionCheck(connecting, internetConnection, chat, fileTransfer, location)
+            ConnectionCheck(connecting, internetConnection, chat, fileTransfer, location, receiving, phoneLocation, screenSharing, windowsScreen)
             return@Column
         }
         if (peers.isEmpty()) Text("No verified devices yet.")
         for (peer in peers) {
             Text(peer.name, style = MaterialTheme.typography.titleMedium)
             Text(peer.id)
-            if (chat || location) {
-                TextButton(onClick = { internetConnection = true; connectionPeer = peer }) { Text(if (chat) "Chat" else "Share once") }
+            if (chat) {
+                TextButton(onClick = { internetConnection = true; connectionPeer = peer }) { Text("Chat") }
                 continue
             }
-            TextButton(onClick = { fileTransfer = false; internetConnection = true; connectionPeer = peer }) { Text("Check internet connection") }
-            TextButton(onClick = { fileTransfer = false; internetConnection = false; connectionPeer = peer }) { Text("Check local connection") }
-            TextButton(onClick = { fileTransfer = true; internetConnection = true; connectionPeer = peer }) { Text("Send file") }
+            if (location) {
+                TextButton(onClick = {
+                    receiving = false; phoneLocation = false; internetConnection = true; connectionPeer = peer
+                }) { Text("Share once with Windows") }
+                TextButton(onClick = {
+                    receiving = false; phoneLocation = true; internetConnection = true; connectionPeer = peer
+                }) { Text("Share once with Android") }
+                TextButton(onClick = {
+                    receiving = true; phoneLocation = true; internetConnection = true; connectionPeer = peer
+                }) { Text("Receive from Android") }
+                continue
+            }
+            TextButton(onClick = { screenSharing = false; receiving = false; fileTransfer = false; internetConnection = true; connectionPeer = peer }) { Text("Check internet connection") }
+            TextButton(onClick = { screenSharing = false; receiving = false; fileTransfer = false; internetConnection = false; connectionPeer = peer }) { Text("Check local connection") }
+            TextButton(onClick = { screenSharing = false; receiving = false; fileTransfer = true; internetConnection = true; connectionPeer = peer }) { Text("Send file") }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                TextButton(onClick = {
+                    screenSharing = false; receiving = true; fileTransfer = true; internetConnection = true; connectionPeer = peer
+                }) { Text("Receive file") }
+            }
+            TextButton(onClick = {
+                screenSharing = true; windowsScreen = false; receiving = false; fileTransfer = false
+                internetConnection = true; connectionPeer = peer
+            }) { Text("Share screen with Android") }
+            TextButton(onClick = {
+                screenSharing = true; windowsScreen = false; receiving = true; fileTransfer = false
+                internetConnection = true; connectionPeer = peer
+            }) { Text("View Android screen") }
+            TextButton(onClick = {
+                screenSharing = true; windowsScreen = true; receiving = true; fileTransfer = false
+                internetConnection = true; connectionPeer = peer
+            }) { Text("View Windows screen") }
             TextButton(onClick = { selectedPeer = peer }) { Text("Remove device") }
         }
         if (error) Text("Could not remove the device.")

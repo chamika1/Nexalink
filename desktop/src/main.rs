@@ -32,6 +32,10 @@ fn main() -> std::process::ExitCode {
         [command, url] if command == "file-join" => connection_demo::run_webrtc(url, false, Action::ReceiveFile),
         [command, url] if command == "location-create" => connection_demo::run_webrtc(url, true, Action::ReceiveLocation),
         [command, url] if command == "location-join" => connection_demo::run_webrtc(url, false, Action::ReceiveLocation),
+        [command, url] if command == "send-create" => connection_demo::run_webrtc(url, true, Action::SendFile),
+        [command, url] if command == "send-join" => connection_demo::run_webrtc(url, false, Action::SendFile),
+        [command, url] if command == "assist-create" => connection_demo::run_webrtc(url, true, Action::ShareScreen),
+        [command, url] if command == "assist-join" => connection_demo::run_webrtc(url, false, Action::ShareScreen),
         _ => {
             println!("Usage: nexalink-windows-agent listen <local-ip:port>");
             println!("       nexalink-windows-agent webrtc-create <https-signaling-url>");
@@ -39,6 +43,8 @@ fn main() -> std::process::ExitCode {
             println!("       nexalink-windows-agent chat-create|chat-join <https-signaling-url>");
             println!("       nexalink-windows-agent file-create|file-join <https-signaling-url>");
             println!("       nexalink-windows-agent location-create|location-join <https-signaling-url>");
+            println!("       nexalink-windows-agent send-create|send-join <https-signaling-url>");
+            println!("       nexalink-windows-agent assist-create|assist-join <https-signaling-url>");
             return if args.is_empty() { std::process::ExitCode::SUCCESS } else { std::process::ExitCode::FAILURE };
         }
     };

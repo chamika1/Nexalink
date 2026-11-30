@@ -33,3 +33,11 @@ Use `file-create <https-signaling-url>` or `file-join <https-signaling-url>` on 
 ## Receive an approximate location
 
 Start `location-create <https-signaling-url>` or `location-join <https-signaling-url>`. On Android, choose **Location → Share once** for the verified Windows device. After local approval on both sides, the terminal shows one approximate location. Coordinates are rounded to three decimal places on Android before sending.
+
+## Send a file to Android
+
+Start `send-create <https-signaling-url>` or `send-join <https-signaling-url>` and enter the path of the local file to send. On Android 10 or newer, choose **Receive file** for the verified Windows device and enter a local Downloads filename. Compare and approve the session codes. The file limit is 8 MiB.
+
+## View a Windows screen from Android
+
+On Windows, run `assist-create <https-signaling-url>` or `assist-join <https-signaling-url>` from the interactive Windows desktop. In Android Devices, choose **View Windows screen** for the verified peer. Both operators compare and approve the session codes. Windows shares a short, low-resolution preview of its primary monitor using Windows PowerShell and System.Drawing. Stop it with Ctrl+C on Windows or **Stop viewing** on Android. This assistance preview is view-only.
