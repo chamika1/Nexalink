@@ -50,3 +50,11 @@ The viewer receives a low-resolution encrypted preview for up to 25 seconds afte
 ## View the Windows companion screen
 
 In **Devices**, select **View Windows screen** for the verified PC. Create or join the room using the matching [Windows assistance commands](../desktop/README.md#view-a-windows-screen-from-android). Both users must approve. Android displays a short read-only Windows screen preview.
+
+## Share live approximate location
+
+On paired Android phones, choose **Share live with Android** on the sender and **Receive live location** on the receiver. Approve the same session code on both phones. The receiving phone requests an update about every five seconds, plus any time needed to get a location fix. Sharing ends in under five minutes, when either user presses **Stop location session**, or when either app leaves the foreground. Start a new session to share again.
+
+## Control a Windows screen
+
+Use **Control Windows** for the verified PC. After both people approve the session code, wait for the Windows operator to explicitly enable input. Tap the preview to left-click, use the arrow, Backspace, Tab and Enter buttons, or send text. Select **End control** to stop. The short screen-view limit also applies to control.

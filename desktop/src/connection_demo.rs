@@ -89,10 +89,10 @@ pub fn run(address: SocketAddr) -> io::Result<()> {
 }
 
 #[derive(Clone, Copy)]
-pub enum Action { Check, Chat, ReceiveFile, SendFile, ReceiveLocation, ShareScreen }
+pub enum Action { Check, Chat, ReceiveFile, SendFile, ReceiveLocation, ShareScreen, ControlScreen }
 
 pub fn run_webrtc(url: &str, create: bool, action: Action) -> io::Result<()> {
-    if matches!(action, Action::ShareScreen) && !cfg!(windows) {
+    if matches!(action, Action::ShareScreen | Action::ControlScreen) && !cfg!(windows) {
         return Err(invalid("screen sharing requires Windows"));
     }
     let Some((identity, peer)) = pair()? else { return Ok(()) };
@@ -185,7 +185,7 @@ fn check_connection(
             Action::Chat => "chat",
             Action::ReceiveFile | Action::SendFile => "file transfer",
             Action::ReceiveLocation => "one-time location sharing",
-            Action::ShareScreen => "viewing your primary Windows screen",
+            Action::ShareScreen | Action::ControlScreen => "viewing your primary Windows screen",
         };
         prompt(&format!("Session code {code}. Compare on Android, then type {expected} to approve {label}: "))
             .is_ok_and(|input| input == expected)
@@ -219,10 +219,32 @@ fn check_connection(
         send_file(&mut channel, stream, destination.ok_or_else(|| invalid("missing upload path"))?)?;
     } else if let Some(destination) = destination {
         receive_file(&mut channel, stream, destination)?;
-    } else if matches!(action, Action::ShareScreen) {
+    } else if matches!(action, Action::ShareScreen | Action::ControlScreen) {
+        let input = if matches!(action, Action::ControlScreen) {
+            if prompt("Allow clicks and keyboard input for this session? Type enable input: ")? != "enable input" {
+                return Err(io::Error::new(io::ErrorKind::PermissionDenied, "remote input declined"));
+            }
+            let stop = crate::remote_input::StopKey::monitor();
+            println!("Remote input enabled. Press F12 locally to revoke it.");
+            channel.send(stream, b"nexalink-input-ready-v1")?;
+            Some(stop)
+        } else {
+            None
+        };
         println!("Sharing the primary screen. Press Ctrl+C to stop.");
         loop {
             let request = channel.receive(stream)?;
+            if let Some(stop) = &input {
+                stop.check()?;
+                if let Some(payload) = request.strip_prefix(b"nexalink-input-v1\0") {
+                    let event = crate::remote_input::decode(payload)?;
+                    stop.check()?;
+                    channel.require_approval()?;
+                    crate::remote_input::apply(event)?;
+                    channel.send(stream, b"nexalink-input-applied-v1")?;
+                    continue;
+                }
+            }
             if request == b"nexalink-screen-end-v1" {
                 channel.send(stream, b"nexalink-screen-ended-v1")?;
                 break;
@@ -262,7 +284,7 @@ fn check_connection(
         Action::Chat => "Encrypted chat ended.",
         Action::ReceiveFile | Action::SendFile => "Encrypted file transfer complete.",
         Action::ReceiveLocation => "Location session ended.",
-        Action::ShareScreen => "Screen sharing ended.",
+        Action::ShareScreen | Action::ControlScreen => "Screen sharing ended.",
     });
     Ok(())
 }

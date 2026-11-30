@@ -6,6 +6,13 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.media.projection.MediaProjectionManager
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.LifecycleOwner
+import java.nio.ByteBuffer
 import androidx.compose.ui.graphics.asImageBitmap
 import com.nexalink.app.screen.ScreenCaptureService
 import java.util.concurrent.atomic.AtomicBoolean
@@ -25,6 +32,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.material3.Button
@@ -75,12 +83,17 @@ internal fun ConnectionCheck(
     receiving: Boolean = false,
     phoneLocation: Boolean = false,
     screen: Boolean = false,
-    windowsScreen: Boolean = false
+    windowsScreen: Boolean = false,
+    ongoingLocation: Boolean = false,
+    remoteInput: Boolean = false
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var preview by remember { mutableStateOf<Bitmap?>(null) }
     var capturePermission by remember { mutableStateOf<CompletableDeferred<ScreenCaptureService>?>(null) }
+    val inputEvents = remember { Channel<ByteArray>(4) }
+    var inputText by remember { mutableStateOf("") }
+    val stopLocation = remember { AtomicBoolean(false) }
     val stopViewing = remember { AtomicBoolean(false) }
     val capturePicker = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         capturePermission?.let { permission ->
@@ -128,13 +141,24 @@ internal fun ConnectionCheck(
     var code by remember { mutableStateOf<String?>(null) }
     var status by remember { mutableStateOf("") }
     var pending by remember { mutableStateOf<CompletableDeferred<Boolean>?>(null) }
-    DisposableEffect(Unit) {
+    DisposableEffect(context, ongoingLocation, remoteInput) {
+        val lifecycle = (context as? LifecycleOwner)?.lifecycle
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_STOP) {
+                if (ongoingLocation) stopLocation.set(true)
+                if (remoteInput) stopViewing.set(true)
+            }
+        }
+        if (ongoingLocation || remoteInput) lifecycle?.addObserver(observer)
         onDispose {
+            lifecycle?.removeObserver(observer)
+            inputEvents.cancel()
             pending?.complete(false)
             nextMessage?.cancel()
             capturePermission?.cancel()
             if (screen && !receiving && capturePermission != null) ScreenCaptureService.stop(context)
             stopViewing.set(true)
+            stopLocation.set(true)
         }
     }
 
@@ -149,6 +173,9 @@ internal fun ConnectionCheck(
         val name = downloadName.trim()
         receivedCoordinates = null
         stopViewing.set(false)
+        stopLocation.set(false)
+        while (inputEvents.tryReceive().isSuccess) Unit
+        inputText = ""
         preview = null
         val outgoing = message.trim().toByteArray()
         val actions = Channel<ChatAction>(1)
@@ -192,8 +219,12 @@ internal fun ConnectionCheck(
                                 location -> SessionCapability.LOCATION
                                 else -> SessionCapability.CHAT
                             }
-                            consent.approve(peer.id, material.sessionId, capability, 60_000,
+                            consent.approve(peer.id, material.sessionId, capability, if (ongoingLocation) 300_000 else 60_000,
                                 SystemClock.elapsedRealtime(), approval.await())
+                            if (remoteInput) {
+                                consent.approve(peer.id, material.sessionId, SessionCapability.REMOTE_INPUT,
+                                    60_000, SystemClock.elapsedRealtime(), approval.await())
+                            }
                             fun allowed() = consent.allowed(peer.id, material.sessionId, capability,
                                 SystemClock.elapsedRealtime())
                             fun send(payload: ByteArray) {
@@ -235,16 +266,29 @@ internal fun ConnectionCheck(
                                 stream.finish()
                                 ended
                             } else if (screen && receiving) {
+                                if (remoteInput) {
+                                    withContext(Dispatchers.Main) { status = "Waiting for Windows to enable input." }
+                                    check(receive().contentEquals(INPUT_READY))
+                                }
                                 var started = 0L
                                 while (!stopViewing.get() &&
                                     (started == 0L || SystemClock.elapsedRealtime() - started < 25_000)) {
                                     currentCoroutineContext().ensureActive()
+                                    if (remoteInput) {
+                                        val event = inputEvents.tryReceive().getOrNull()
+                                        if (event != null && !stopViewing.get()) {
+                                            check(consent.allowed(peer.id, material.sessionId,
+                                                SessionCapability.REMOTE_INPUT, SystemClock.elapsedRealtime()))
+                                            send(INPUT_PREFIX + event)
+                                            check(receive().contentEquals(INPUT_APPLIED))
+                                        }
+                                    }
                                     send(SCREEN_NEXT)
                                     val bitmap = decodeScreenFrame(receive())
                                     if (started == 0L) started = SystemClock.elapsedRealtime()
                                     withContext(Dispatchers.Main) {
                                         preview = bitmap
-                                        status = "Viewing shared screen"
+                                        status = if (remoteInput) "Windows input enabled." else "Viewing shared screen"
                                     }
                                     delay(750)
                                 }
@@ -311,6 +355,45 @@ internal fun ConnectionCheck(
                                 if (saved) send(RECEIPT)
                                 stream.finish()
                                 saved
+                            } else if (ongoingLocation) {
+                                val started = SystemClock.elapsedRealtime()
+                                withContext(Dispatchers.Main) {
+                                    status = if (receiving) "Receiving approximate location updates."
+                                        else "Sharing approximate location. Stop at any time."
+                                }
+                                if (receiving) {
+                                    while (!stopLocation.get() && SystemClock.elapsedRealtime() - started < 275_000) {
+                                        currentCoroutineContext().ensureActive()
+                                        send(LOCATION_NEXT)
+                                        val frame = receive()
+                                        if (frame.contentEquals(LOCATION_ENDED)) {
+                                            send(RECEIPT)
+                                            stream.finish()
+                                            return@withContext true
+                                        }
+                                        val coordinates = decodeCoordinates(frame)
+                                        withContext(Dispatchers.Main) { receivedCoordinates = coordinates }
+                                        repeat(50) { if (!stopLocation.get()) delay(100) }
+                                    }
+                                    send(LOCATION_STOP)
+                                    check(receive().contentEquals(LOCATION_ENDED))
+                                    send(RECEIPT)
+                                } else {
+                                    while (true) {
+                                        val command = receive()
+                                        if (command.contentEquals(LOCATION_STOP) || stopLocation.get() ||
+                                            SystemClock.elapsedRealtime() - started >= 275_000) break
+                                        check(command.contentEquals(LOCATION_NEXT))
+                                        val coordinates = withTimeout(12_000) { approximateLocation(context) }
+                                        currentCoroutineContext().ensureActive()
+                                        if (stopLocation.get()) break
+                                        send(LOCATION_PREFIX + coordinates.toByteArray())
+                                    }
+                                    send(LOCATION_ENDED)
+                                    check(receive().contentEquals(RECEIPT))
+                                }
+                                stream.finish()
+                                true
                             } else if (location && receiving) {
                                 send(LOCATION_READY)
                                 val coordinates = decodeCoordinates(receive())
@@ -352,6 +435,7 @@ internal fun ConnectionCheck(
                     screen -> "Screen sharing ended."
                     fileTransfer && receiving -> "File saved to Downloads."
                     fileTransfer -> "Windows saved the encrypted transfer."
+                    ongoingLocation -> "Location session ended."
                     location && receiving -> "Approximate location received."
                     location -> "Your paired device received your approximate location."
                     else -> "Encrypted connection check passed."
@@ -382,6 +466,7 @@ internal fun ConnectionCheck(
 
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(when {
+            remoteInput -> "Control ${peer.name}"
             screen && receiving -> "View ${peer.name}'s screen"
             screen -> "Share screen with ${peer.name}"
             chat -> "Chat with ${peer.name}"
@@ -452,11 +537,14 @@ internal fun ConnectionCheck(
 
         code?.let { displayed ->
             val action = when {
+                remoteInput -> "view the screen and send keyboard and mouse input"
                 screen && receiving -> "view the shared screen"
                 screen -> "share your screen"
                 chat -> "chat and send your message"
                 fileTransfer && receiving -> "receive the file"
                 fileTransfer -> "send the selected file"
+                ongoingLocation && receiving -> "receive live approximate location"
+                ongoingLocation -> "share approximate location for this session"
                 location && receiving -> "receive one approximate location"
                 location -> "share your location once"
                 else -> "run the encrypted check"
@@ -464,11 +552,14 @@ internal fun ConnectionCheck(
             Text("Session code $displayed. Compare it with ${peer.name} before you $action.")
             Button(enabled = pending?.isCompleted == false, onClick = { pending?.complete(true) }) {
                 Text(when {
+                    remoteInput -> "Codes match. Request control"
                     screen && receiving -> "Codes match. View screen"
                     screen -> "Codes match. Share screen"
                     chat -> "Codes match. Send message"
                     fileTransfer && receiving -> "Codes match. Receive file"
                     fileTransfer -> "Codes match. Send file"
+                    ongoingLocation && receiving -> "Codes match. Receive updates"
+                    ongoingLocation -> "Codes match. Share updates"
                     location && receiving -> "Codes match. Receive location"
                     location -> "Codes match. Share once"
                     else -> "Codes match. Approve check"
@@ -483,10 +574,42 @@ internal fun ConnectionCheck(
             Button(onClick = { ScreenCaptureService.stop(context) }) { Text("Stop sharing") }
         }
         preview?.let { image ->
-            Image(image.asImageBitmap(), contentDescription = "Shared screen", modifier = Modifier.fillMaxWidth())
-            Button(onClick = { stopViewing.set(true) }) { Text("Stop viewing") }
+            val imageModifier = Modifier.fillMaxWidth().aspectRatio(image.width.toFloat() / image.height)
+            val interactive = if (remoteInput) imageModifier.pointerInput(Unit) {
+                detectTapGestures { tap ->
+                    if (!stopViewing.get() && size.width > 0 && size.height > 0) {
+                        val x = (tap.x / size.width * 10_000).roundToInt().coerceIn(0, 10_000)
+                        val y = (tap.y / size.height * 10_000).roundToInt().coerceIn(0, 10_000)
+                        inputEvents.trySend(ByteBuffer.allocate(5).put(1).putShort(x.toShort())
+                            .putShort(y.toShort()).array())
+                    }
+                }
+            } else imageModifier
+            Image(image.asImageBitmap(), contentDescription = "Shared screen", modifier = interactive)
+            if (remoteInput) {
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    listOf("←" to 4, "↑" to 5, "→" to 6, "↓" to 7).forEach { (label, key) ->
+                        Button(onClick = { inputEvents.trySend(byteArrayOf(2, key.toByte())) }) { Text(label) }
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    listOf("Backspace" to 1, "Tab" to 2, "Enter" to 3).forEach { (label, key) ->
+                        Button(onClick = { inputEvents.trySend(byteArrayOf(2, key.toByte())) }) { Text(label) }
+                    }
+                }
+                OutlinedTextField(inputText, { inputText = it.take(128) }, label = { Text("Type on Windows") },
+                    singleLine = true, modifier = Modifier.fillMaxWidth())
+                val textBytes = inputText.toByteArray()
+                Button(enabled = textBytes.size in 1..128 && inputText.none(Char::isISOControl), onClick = {
+                    if (inputEvents.trySend(byteArrayOf(3) + textBytes).isSuccess) inputText = ""
+                }) { Text("Send text") }
+            }
+            Button(onClick = { stopViewing.set(true) }) { Text(if (remoteInput) "End control" else "Stop viewing") }
         }
         conversation.forEach { Text(it) }
+        if (ongoingLocation && pending?.isCompleted == true) {
+            Button(onClick = { stopLocation.set(true) }) { Text("Stop location session") }
+        }
         receivedCoordinates?.let { Text("Approximate location: $it") }
     }
 }
@@ -561,3 +684,12 @@ private fun decodeScreenFrame(payload: ByteArray): Bitmap {
         dimensions.outMimeType == "image/jpeg")
     return checkNotNull(BitmapFactory.decodeByteArray(payload, SCREEN_FRAME.size, length))
 }
+
+
+private val LOCATION_NEXT = "nexalink-location-next-v1".toByteArray()
+private val LOCATION_STOP = "nexalink-location-stop-v1".toByteArray()
+private val LOCATION_ENDED = "nexalink-location-ended-v1".toByteArray()
+
+private val INPUT_READY = "nexalink-input-ready-v1".toByteArray()
+private val INPUT_PREFIX = "nexalink-input-v1\u0000".toByteArray()
+private val INPUT_APPLIED = "nexalink-input-applied-v1".toByteArray()

@@ -35,3 +35,11 @@ The sharing phone initiates the app handshake. After both sides approve, the vie
 The viewer ends with `nexalink-screen-end-v1`; the sharing phone returns `nexalink-screen-ended-v1` and expects a receipt. The view lasts at most 25 seconds after the first frame, within the existing 60-second approval grant. Malformed frames, capture stop, or transport closure end the session.
 
 The Windows assistance preview uses the same screen frames. Android initiates the app handshake and requests frames, and the Windows companion acts as responder and screen source. Windows captures its primary screen only after explicit approval in its terminal.
+
+## Live Android location
+
+Both paired phones approve a foreground location session with a five-minute local grant. The receiver sends encrypted `nexalink-location-next-v1` for each approximate fix. It waits for the fix, displays it, and waits about five seconds before requesting the next. Either operator can stop. The receiver uses `nexalink-location-stop-v1`; the sender uses `nexalink-location-ended-v1`, with the standard receipt. Leaving the foreground signals a stop.
+
+## Windows remote input
+
+Windows requests explicit input approval after screen approval in control mode. It sends encrypted `nexalink-input-ready-v1` after local approval. The Android operator can then send `nexalink-input-v1`, NUL and one bounded binary event. Event type 1 carries two big-endian u16 primary-monitor coordinates scaled from 0 to 10,000. Event type 2 carries one key ID from 1 through 7 for Backspace, Tab, Enter, Left, Up, Right or Down. Event type 3 carries 1–128 bytes of printable UTF-8. Windows replies with `nexalink-input-applied-v1` after accepting the event. The Windows operator can revoke input with F12, and Android stops at the screen session limit.
