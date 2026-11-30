@@ -84,10 +84,10 @@ pub fn run(address: SocketAddr) -> io::Result<()> {
     drop(listener);
     socket.set_read_timeout(Some(Duration::from_secs(15)))?;
     socket.set_write_timeout(Some(Duration::from_secs(15)))?;
-    check_connection(&mut socket, &identity, &peer, false)
+    check_connection(&mut socket, &identity, &peer, false, false)
 }
 
-pub fn run_webrtc(url: &str, create: bool) -> io::Result<()> {
+pub fn run_webrtc(url: &str, create: bool, chat: bool) -> io::Result<()> {
     let Some((identity, peer)) = pair()? else { return Ok(()) };
     let room = if create {
         if prompt("Save the verified device on Android. Type create when ready: ")? != "create" {
@@ -114,7 +114,7 @@ pub fn run_webrtc(url: &str, create: bool) -> io::Result<()> {
         writeln!(stream, "{room}")?;
         stream.flush()?;
     }
-    check_connection(&mut stream, &identity, &peer, true)
+    check_connection(&mut stream, &identity, &peer, true, chat)
 }
 
 struct Bridge {
@@ -151,21 +151,42 @@ fn check_connection(
     identity: &SigningKey,
     peer: &[u8],
     await_ack: bool,
+    chat: bool,
 ) -> io::Result<()> {
     let mut replay = HandshakeReplayGuard::new(8).map_err(io::Error::other)?;
     let mut channel = wire_handshake::respond(stream, identity, peer, &mut replay, |code| {
         let expected = format!("approve {code}");
-        prompt(&format!("Session code {code}. Compare on Android, then type {expected}: "))
+        let action = if chat { "chat" } else { "connection check" };
+        prompt(&format!("Session code {code}. Compare on Android, then type {expected} to approve {action}: "))
             .is_ok_and(|input| input == expected)
     })?;
-    if channel.receive(stream)? != b"nexalink-connection-check-v1" {
-        return Err(invalid("invalid connection check"));
+    let request = channel.receive(stream)?;
+    if chat {
+        let message = request.strip_prefix(b"nexalink-chat-v1\0")
+            .ok_or_else(|| invalid("expected a chat message"))?;
+        let message = std::str::from_utf8(message).map_err(io::Error::other)?;
+        if message.trim().is_empty() || message.len() > 4096 {
+            return Err(invalid("invalid chat message"));
+        }
+        // Escape control characters before displaying untrusted terminal text.
+        println!("Android: {message:?}");
+        let reply = prompt("Your reply: ")?;
+        if reply.is_empty() || reply.len() > 4096 {
+            return Err(invalid("reply must contain 1–4096 UTF-8 bytes"));
+        }
+        let mut payload = b"nexalink-chat-reply-v1\0".to_vec();
+        payload.extend_from_slice(reply.as_bytes());
+        channel.send(stream, &payload)?;
+    } else {
+        if request != b"nexalink-connection-check-v1" {
+            return Err(invalid("invalid connection check"));
+        }
+        channel.send(stream, b"nexalink-connection-ok-v1")?;
     }
-    channel.send(stream, b"nexalink-connection-ok-v1")?;
     if await_ack && channel.receive(stream)? != b"nexalink-connection-received-v1" {
         return Err(invalid("invalid connection acknowledgement"));
     }
     channel.close();
-    println!("Encrypted connection check passed.");
+    println!("{}", if chat { "Encrypted reply delivered." } else { "Encrypted connection check passed." });
     Ok(())
 }

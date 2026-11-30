@@ -79,7 +79,7 @@ private fun NexaLinkHome() {
                 }
                 HomeTab.CHAT -> {
                     Text("Private Chat", style = MaterialTheme.typography.headlineMedium)
-                    Text("Messaging is not connected yet. No messages are being sent.")
+                    Column(modifier = Modifier.weight(1f)) { PairedDevices(chat = true) }
                 }
                 HomeTab.LOCATION -> {
                     Text("Family Location", style = MaterialTheme.typography.headlineMedium)
@@ -93,7 +93,7 @@ private fun NexaLinkHome() {
 }
 
 @Composable
-private fun PairedDevices() {
+private fun PairedDevices(chat: Boolean = false) {
     val context = LocalContext.current
     val store = remember(context) { TrustedPeerStore(context) }
     var peers by remember(store) { mutableStateOf(store.list()) }
@@ -109,13 +109,17 @@ private fun PairedDevices() {
         val connecting = connectionPeer
         if (connecting != null) {
             TextButton(onClick = { connectionPeer = null }) { Text("Back to trusted devices") }
-            ConnectionCheck(connecting, internetConnection)
+            ConnectionCheck(connecting, internetConnection, chat)
             return@Column
         }
         if (peers.isEmpty()) Text("No verified devices yet.")
         for (peer in peers) {
             Text(peer.name, style = MaterialTheme.typography.titleMedium)
             Text(peer.id)
+            if (chat) {
+                TextButton(onClick = { internetConnection = true; connectionPeer = peer }) { Text("Chat") }
+                continue
+            }
             TextButton(onClick = { internetConnection = true; connectionPeer = peer }) { Text("Check internet connection") }
             TextButton(onClick = { internetConnection = false; connectionPeer = peer }) { Text("Check local connection") }
             TextButton(onClick = { selectedPeer = peer }) { Text("Remove device") }

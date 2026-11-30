@@ -19,3 +19,9 @@ Keep `nexalink-rtcbridge.exe` beside `nexalink-windows-agent.exe`. The Windows C
 On Android, select the paired Windows device, tap **Check internet connection**, and enter the same HTTPS signaling URL. If Windows created the room, paste the private code into Android and tap **Join room**. If Windows is joining, tap **Create room** on Android and paste its code into Windows. Compare the session codes, approve on Windows, and tap **Codes match. Approve check** on Android.
 
 Either device can create the WebRTC room. The desktop responds to the NexaLink identity handshake in both room roles. Deploy the signaling service on your own reachable HTTPS endpoint. The connection uses direct ICE candidates. Testing with a physical Android phone on mobile data and a Windows PC on a separate network is pending.
+
+## Send an encrypted message
+
+Use the same pairing and HTTPS signaling setup as the WebRTC connection check. Start the companion with `chat-create <https-signaling-url>` or `chat-join <https-signaling-url>`. On Android, open **Chat**, select your verified Windows device, enter a message, and create or join the room. After comparing the codes, approve chat in the Windows terminal and tap **Codes match. Send message** on Android.
+
+The terminal displays the received message and prompts for a reply. Enter the reply within 30 seconds. Android displays the reply and the session closes. Each session supports one message and reply, up to 4,096 UTF-8 bytes each. The apps keep no chat history.
