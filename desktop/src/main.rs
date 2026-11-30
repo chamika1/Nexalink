@@ -11,12 +11,31 @@ mod session_transcript;
 mod handshake_replay;
 mod session_assembly;
 mod pairing_registry;
+mod wire_handshake;
 #[cfg(test)]
 mod loopback_integration;
-use protocol::{Envelope, MessageKind};
+mod connection_demo;
 
-fn main() {
-    let hello = Envelope::new(MessageKind::Hello, "local-prototype".into());
-    println!("{}", serde_json::to_string_pretty(&hello).expect("serialize hello"));
-    println!("NexaLink Windows prototype: no network listener or remote control enabled.");
+fn main() -> std::process::ExitCode {
+    let args: Vec<_> = std::env::args().skip(1).collect();
+    let result = match args.as_slice() {
+        [command, address] if command == "listen" => {
+            address.parse().map_err(std::io::Error::other).and_then(connection_demo::run)
+        }
+        [command, url] if command == "webrtc-create" => connection_demo::run_webrtc(url, true),
+        [command, url] if command == "webrtc-join" => connection_demo::run_webrtc(url, false),
+        _ => {
+            println!("Usage: nexalink-windows-agent listen <local-ip:port>");
+            println!("       nexalink-windows-agent webrtc-create <https-signaling-url>");
+            println!("       nexalink-windows-agent webrtc-join <https-signaling-url>");
+            return if args.is_empty() { std::process::ExitCode::SUCCESS } else { std::process::ExitCode::FAILURE };
+        }
+    };
+    match result {
+        Ok(()) => std::process::ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("Connection check failed: {error}");
+            std::process::ExitCode::FAILURE
+        }
+    }
 }

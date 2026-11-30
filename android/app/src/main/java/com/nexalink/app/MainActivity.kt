@@ -8,7 +8,11 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
@@ -18,11 +22,15 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.nexalink.app.ui.PairingScreen
+import com.nexalink.app.ui.ConnectionCheck
+import com.nexalink.app.security.TrustedPeerStore
 
 private enum class HomeTab(val title: String) {
     DEVICES("Devices"), CHAT("Chat"), LOCATION("Location")
@@ -61,13 +69,12 @@ private fun NexaLinkHome() {
             when (selected) {
                 HomeTab.DEVICES -> {
                     Text("My Devices", style = MaterialTheme.typography.headlineMedium)
-                    Text("No paired devices yet.")
                     Button(onClick = { showPairingInfo = !showPairingInfo }) {
-                        Text("Pair a device")
+                        Text(if (showPairingInfo) "Back to devices" else "Pair a device")
                     }
-                    if (showPairingInfo) {
-                        Text("Pairing preview only. Secure QR pairing and device verification are not implemented yet.")
-                        PairingScreen()
+                    Column(modifier = Modifier.weight(1f)) {
+                        if (showPairingInfo) PairingScreen()
+                        else PairedDevices()
                     }
                 }
                 HomeTab.CHAT -> {
@@ -80,7 +87,57 @@ private fun NexaLinkHome() {
                     Text("Location permission is not requested by this prototype.")
                 }
             }
-            Text("Prototype v0.1 • No active connections", style = MaterialTheme.typography.labelMedium)
+            Text("Prototype v0.1", style = MaterialTheme.typography.labelMedium)
         }
+    }
+}
+
+@Composable
+private fun PairedDevices() {
+    val context = LocalContext.current
+    val store = remember(context) { TrustedPeerStore(context) }
+    var peers by remember(store) { mutableStateOf(store.list()) }
+    var internetConnection by remember { mutableStateOf(false) }
+    var connectionPeer by remember { mutableStateOf<TrustedPeerStore.Peer?>(null) }
+    var selectedPeer by remember { mutableStateOf<TrustedPeerStore.Peer?>(null) }
+    var error by remember { mutableStateOf(false) }
+
+    Column(
+        modifier = Modifier.verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        val connecting = connectionPeer
+        if (connecting != null) {
+            TextButton(onClick = { connectionPeer = null }) { Text("Back to trusted devices") }
+            ConnectionCheck(connecting, internetConnection)
+            return@Column
+        }
+        if (peers.isEmpty()) Text("No verified devices yet.")
+        for (peer in peers) {
+            Text(peer.name, style = MaterialTheme.typography.titleMedium)
+            Text(peer.id)
+            TextButton(onClick = { internetConnection = true; connectionPeer = peer }) { Text("Check internet connection") }
+            TextButton(onClick = { internetConnection = false; connectionPeer = peer }) { Text("Check local connection") }
+            TextButton(onClick = { selectedPeer = peer }) { Text("Remove device") }
+        }
+        if (error) Text("Could not remove the device.")
+    }
+
+    selectedPeer?.let { peer ->
+        AlertDialog(
+            onDismissRequest = { selectedPeer = null },
+            title = { Text("Remove ${peer.name}?") },
+            text = { Text("You’ll need to verify this device again before trusting it.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    error = runCatching { store.revoke(peer.id) }.isFailure
+                    peers = store.list()
+                    selectedPeer = null
+                }) { Text("Remove") }
+            },
+            dismissButton = {
+                TextButton(onClick = { selectedPeer = null }) { Text("Cancel") }
+            }
+        )
     }
 }
