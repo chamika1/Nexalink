@@ -10,12 +10,29 @@ use std::net::{SocketAddr, TcpListener};
 use std::time::Duration;
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 
+fn gui_mode() -> bool {
+    std::env::var_os("NEXALINK_GUI").as_deref() == Some(std::ffi::OsStr::new("1"))
+}
+
 fn prompt(label: &str) -> io::Result<String> {
-    if std::env::var_os("NEXALINK_GUI").as_deref() == Some(std::ffi::OsStr::new("1")) {
-        println!("NEXALINK_PROMPT	{}", label.trim_end());
+    if gui_mode() {
+        println!("NEXALINK_PROMPT\t{}", label.trim_end());
     } else {
         print!("{label}");
     }
+    read_answer()
+}
+
+fn confirm(label: &str, expected: &str, button: &str) -> io::Result<bool> {
+    if gui_mode() {
+        println!("NEXALINK_CONFIRM\t{expected}\t{button}\t{}", label.trim_end());
+        Ok(read_answer()? == expected)
+    } else {
+        Ok(prompt(label)? == expected)
+    }
+}
+
+fn read_answer() -> io::Result<String> {
     io::stdout().flush()?;
     let mut response = String::new();
     if io::stdin().read_line(&mut response)? == 0 {
