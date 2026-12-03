@@ -64,3 +64,7 @@ The interface runs the same companion and uses a temporary Windows identity for 
 The joining user does not enter a signaling URL or do a separate pairing exchange. The approval only applies to the current session and does not save a trusted device. Either device can be on a different network. The preview currently needs a direct ICE route.
 
 When distributing the Windows package, the operator can place a `signaling-url.txt` file with the service's HTTPS URL next to `NexaLink.exe`, or set `NEXALINK_SIGNALING_URL` ahead of time. A hosted signaling service is needed to provide a default URL for users.
+
+### Preconfigure distributions
+
+Deploy the rendezvous service at a reachable HTTPS URL. If distributing through GitHub Actions, set the repository Actions variable `NEXALINK_SIGNALING_URL` to that URL. The Windows artifact then includes `signaling-url.txt`, which the GUI reads on startup. Distribute it beside the executables so Windows users can start a quick invite without entering server details. The value is public connection information and must contain no credentials.

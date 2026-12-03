@@ -49,8 +49,10 @@ internal sealed class NexaLinkWindow : Form
         {
             if (args.Length == 1 && args[0] == "--smoke-test")
             {
+                Uri configured;
                 if (window.Handle == IntPtr.Zero || window.mode.Items.Count != Commands.Length ||
-                    !window.start.Enabled || window.submit.Enabled || window.stop.Enabled)
+                    window.start.Enabled != TrySignalingAddress(window.address.Text, out configured) ||
+                    window.submit.Enabled || window.stop.Enabled)
                     throw new InvalidOperationException("The initial desktop window is invalid.");
                 return;
             }
@@ -161,6 +163,7 @@ internal sealed class NexaLinkWindow : Form
         layout.Controls.Add(composer);
 
         status.Text = "Ready";
+        address.TextChanged += (sender, args) => UpdateSetupStatus();
         status.ForeColor = Muted;
         status.Dock = DockStyle.Fill;
         var footer = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1 };
@@ -191,6 +194,7 @@ internal sealed class NexaLinkWindow : Form
         timer.Tick += (sender, args) => DrainOutput();
         SetWaiting(false);
         stop.Enabled = false;
+        UpdateSetupStatus();
     }
 
     private static Label LabelFor(string text)
@@ -225,15 +229,33 @@ internal sealed class NexaLinkWindow : Form
         choice.SelectedIndex = 0;
     }
 
+    private static bool TrySignalingAddress(string input, out Uri uri)
+    {
+        string url = input.Trim();
+        uri = null;
+        return url.Length <= 512 && url.StartsWith("https://", StringComparison.Ordinal) &&
+            Uri.TryCreate(url, UriKind.Absolute, out uri) &&
+            !string.IsNullOrEmpty(uri.Host) && uri.UserInfo.Length == 0 &&
+            uri.Fragment.Length == 0 && uri.Query.Length == 0;
+    }
+
+    private void UpdateSetupStatus()
+    {
+        if (process != null) return;
+        Uri uri;
+        start.Enabled = TrySignalingAddress(address.Text, out uri);
+        status.Text = start.Enabled ? "Ready" :
+            string.IsNullOrWhiteSpace(address.Text)
+                ? "Signaling service required. Use a configured NexaLink package or enter your HTTPS server."
+                : "Enter a valid HTTPS signaling URL.";
+    }
+
     private void StartSession()
     {
         Uri uri;
-        string url = address.Text.Trim();
-        if (!Uri.TryCreate(url, UriKind.Absolute, out uri) || uri.Scheme != Uri.UriSchemeHttps ||
-            string.IsNullOrEmpty(uri.Host) || uri.UserInfo.Length != 0 ||
-            uri.Fragment.Length != 0 || uri.Query.Length != 0)
+        if (!TrySignalingAddress(address.Text, out uri))
         {
-            status.Text = "Enter a valid HTTPS signaling URL.";
+            UpdateSetupStatus();
             address.Focus();
             return;
         }
