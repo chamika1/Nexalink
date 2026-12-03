@@ -39,6 +39,17 @@ pub fn respond(
     replay: &mut HandshakeReplayGuard,
     confirm_locally: impl FnOnce(&str) -> bool,
 ) -> io::Result<ApprovedChannel> {
+    respond_for_mode(stream, identity, pinned_peer, replay, None, confirm_locally)
+}
+
+pub fn respond_for_mode(
+    stream: &mut (impl Read + Write),
+    identity: &SigningKey,
+    pinned_peer: &[u8],
+    replay: &mut HandshakeReplayGuard,
+    mode: Option<u8>,
+    confirm_locally: impl FnOnce(&str) -> bool,
+) -> io::Result<ApprovedChannel> {
     p256::ecdsa::VerifyingKey::from_public_key_der(pinned_peer)
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "invalid identity pin"))?;
     let local_identity = identity.verifying_key().to_public_key_der().map_err(io::Error::other)?;
@@ -49,6 +60,9 @@ pub fn respond(
     }
     let mut peer_nonce = [0; 32];
     stream.read_exact(&mut peer_nonce)?;
+    if mode.is_some_and(|expected| peer_nonce[0] != expected) {
+        return Err(io::Error::new(io::ErrorKind::PermissionDenied, "invitation session type mismatch"));
+    }
     let peer_ephemeral = read_field(stream, 2048)?;
     p256::PublicKey::from_public_key_der(&peer_ephemeral)
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "invalid ephemeral public key"))?;
@@ -102,6 +116,21 @@ pub fn respond(
 mod tests {
     use super::*;
     use std::net::{TcpListener, TcpStream};
+
+    #[test]
+    fn rejects_wrong_invite_mode_before_local_approval() {
+        let local = SigningKey::random(&mut OsRng);
+        let remote = SigningKey::random(&mut OsRng);
+        let spki = remote.verifying_key().to_public_key_der().unwrap();
+        let mut input = MAGIC.to_vec();
+        input.extend_from_slice(&[2; 32]);
+        let mut stream = io::Cursor::new(input);
+        let mut replay = HandshakeReplayGuard::new(8).unwrap();
+        let error = respond_for_mode(&mut stream, &local, spki.as_bytes(), &mut replay, Some(5), |_| {
+            panic!("mismatched mode must not reach approval")
+        }).err().unwrap();
+        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+    }
 
     #[test]
     fn authenticates_android_wire_order_and_receives_encrypted_data() -> io::Result<()> {

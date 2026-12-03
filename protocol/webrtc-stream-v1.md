@@ -43,3 +43,9 @@ Both paired phones approve a foreground location session with a five-minute loca
 ## Windows remote input
 
 Windows requests explicit input approval after screen approval in control mode. It sends encrypted `nexalink-input-ready-v1` after local approval. The Android operator can then send `nexalink-input-v1`, NUL and one bounded binary event. Event type 1 carries two big-endian u16 primary-monitor coordinates scaled from 0 to 10,000. Event type 2 carries one key ID from 1 through 7 for Backspace, Tab, Enter, Left, Up, Right or Down. Event type 3 carries 1–128 bytes of printable UTF-8. Windows replies with `nexalink-input-applied-v1` after accepting the event. The Windows operator can revoke input with F12, and Android stops at the screen session limit.
+
+## Quick Windows invitations
+
+A private code has the form `nexalink:invite:1:<mode>:<base64url-https-url>:<room>.<token>:<base64url-windows-spki>`. Room credentials expire after five minutes. The Android initiator sends ASCII `NXQ1`, a two-byte big-endian key length, and its P-256 identity SPKI, then begins the regular handshake. In this mode, the first byte of its authenticated nonce is the action ID, from 1 through 7 in order for check, chat, send to Windows, receive from Windows, location, screen view, and control. Windows accepts only the configured ID.
+
+Android checks the Windows signature against the session pin from the invite. Windows verifies the Android candidate's signature and requires the operator to compare the derived session code with the intended Android user before approving. These identities stay scoped to the current session. The HTTPS rendezvous service exchanges WebRTC signaling only.
