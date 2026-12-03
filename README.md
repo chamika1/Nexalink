@@ -1,30 +1,38 @@
 # NexaLink
 
-Local-first, consent-based private device network for **Android and Windows**.
+NexaLink is a peer-to-peer connectivity prototype for **Android and Windows**. It brings encrypted chat, file transfer, screen sharing, remote assistance, and opt-in location sharing together around verified device pairing and explicit session approval.
 
-## Planned features
-- Encrypted peer-to-peer private messaging
-- Opt-in family location sharing
-- Android-to-Windows remote desktop assistance with session approval
-- Android-to-Android screen sharing with explicit user consent
-- Authorized file transfer
+## Try the development preview
 
-## Project status
-**Phase 1: initial architecture and repository scaffold.** This is not yet a runnable application. E2EE and remote-control functionality have not been implemented or audited.
+The default branch contains the Android navigation shell and the core pairing and encrypted-session protocol. The [latest preview branch](https://github.com/chamika1/Nexalink/tree/codex/animated-android-ui) contains the Android app, Windows companion, and WebRTC rendezvous service. Its [Android and Windows setup guide](https://github.com/chamika1/Nexalink/tree/codex/animated-android-ui/desktop#webrtc-companion-preview) covers pairing, room setup, and debug builds.
 
-## Structure
-- `android/` — Kotlin + Jetpack Compose client (planned)
-- `desktop/` — Windows-only Rust/Tauri companion (planned)
-- `protocol/` — versioned peer protocol design
-- `docs/architecture.md` — trust model, constraints and milestones
+## Features in the preview
 
-## Privacy and security principles
-- Local-first storage; no central application database by default
-- QR pairing and verified device identity
-- Location sharing off by default
-- Explicit, revocable approval for screen sharing and remote assistance
-- No hidden monitoring, keylogging, or covert remote control
-- Network traversal may require signaling, VPN or encrypted relay infrastructure
+| Feature | What you can try |
+| --- | --- |
+| Encrypted peer-to-peer chat | Exchange messages and replies between Android and Windows during an approved session. |
+| Android–Windows file transfer | Send selected files in either direction. The preview limit is 8 MiB per file. |
+| Android screen sharing | Share a short screen preview with a paired Android device after approving capture. |
+| Windows remote assistance | View the primary Windows screen from Android. Mouse clicks and keyboard input require separate Windows approval and can be revoked locally. |
+| Approximate location sharing | Share one location fix or start a short, foreground live location session between paired Android devices. |
+| Direct WebRTC connections | Create or join a room using HTTPS signaling and try a direct connection across networks. |
 
-## Next milestone
-Implement an Android Jetpack Compose navigation shell with Devices, Chat and Location screens, then build a Windows companion prototype.
+Full testing across separate networks on physical Android and Windows devices is pending. The builds are development previews.
+
+## Do both devices need the same Wi-Fi?
+
+NexaLink's WebRTC preview is designed to connect devices on different networks. Both peers use a reachable HTTPS rendezvous service for connection setup. Chat, file, location, and screen data travel over the authenticated peer connection. In the direct-only preview, a restrictive NAT or firewall can prevent a connection.
+
+## Project structure
+
+- [Android app](android/) uses Kotlin, Jetpack Compose, and Android Keystore.
+- [Windows companion](desktop/) uses Rust.
+- [Protocol specifications](protocol/) cover pairing, identity verification, encryption, and session framing.
+- [Architecture](docs/architecture.md) explains the trust model and platform constraints.
+
+## Privacy and consent
+
+- Devices pin peer identities after user verification.
+- Sensitive actions require approval for the current session. Location sharing is off by default.
+- Users can end sharing or revoke remote input during a session.
+- The project is designed around user-visible, consent-based sessions.
