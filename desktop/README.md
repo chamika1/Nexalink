@@ -45,3 +45,11 @@ On Windows, run `assist-create <https-signaling-url>` or `assist-join <https-sig
 ## Allow Windows keyboard and mouse input
 
 Run `control-create <https-signaling-url>` or `control-join <https-signaling-url>` and select **Control Windows** on Android. Compare the codes, approve the screen share, and type `enable input` locally to grant input for the session. The Android user can left-click, send printable text and use the four arrow keys, Backspace, Tab or Enter. Press **F12** on the Windows keyboard at any time to revoke input, or Ctrl+C in the companion terminal to stop the process. Windows may block input to elevated applications or protected desktops.
+
+## Windows desktop app
+
+Download the Windows Actions artifact and extract all three executables into one directory. Double-click `NexaLink.exe`, choose a session and room role, then enter the HTTPS signaling URL. The activity panel shows pairing invitations, fingerprints, codes, replies and transfer updates. Select text in that panel and press Ctrl+C to copy it.
+
+The lower panel prompts for each response. Use **Browse…** to choose a file or destination. Confirm fingerprint and session codes on both devices before clicking the corresponding approval button. Remote control still requires a separate input approval. Use **Stop** to close the companion and its WebRTC bridge, and **F12** on the Windows keyboard to revoke input during remote control.
+
+The interface runs the same companion and uses a temporary Windows identity for each session. The terminal commands above remain available.

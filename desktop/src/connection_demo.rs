@@ -10,8 +10,29 @@ use std::net::{SocketAddr, TcpListener};
 use std::time::Duration;
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 
+fn gui_mode() -> bool {
+    std::env::var_os("NEXALINK_GUI").as_deref() == Some(std::ffi::OsStr::new("1"))
+}
+
 fn prompt(label: &str) -> io::Result<String> {
-    print!("{label}");
+    if gui_mode() {
+        println!("NEXALINK_PROMPT\t{}", label.trim_end());
+    } else {
+        print!("{label}");
+    }
+    read_answer()
+}
+
+fn confirm(label: &str, expected: &str, button: &str) -> io::Result<bool> {
+    if gui_mode() {
+        println!("NEXALINK_CONFIRM\t{expected}\t{button}\t{}", label.trim_end());
+        Ok(read_answer()? == expected)
+    } else {
+        Ok(prompt(label)? == expected)
+    }
+}
+
+fn read_answer() -> io::Result<String> {
     io::stdout().flush()?;
     let mut response = String::new();
     if io::stdin().read_line(&mut response)? == 0 {
@@ -66,7 +87,7 @@ fn pair() -> io::Result<Option<(SigningKey, Vec<u8>)>> {
     let peer = invite_key(&prompt("Paste the Android invitation: ")?)?;
     let peer_fingerprint = fingerprint(&peer);
     println!("Android fingerprint: {peer_fingerprint}");
-    if prompt("Compare the full fingerprints on both devices. Type yes to continue: ")? != "yes" {
+    if !confirm("Compare the full fingerprints on both devices. Type yes to continue: ", "yes", "Fingerprints match")? {
         return Ok(None);
     }
     let challenge = prompt("Paste the challenge from Android: ")?;
@@ -76,7 +97,7 @@ fn pair() -> io::Result<Option<(SigningKey, Vec<u8>)>> {
 
 pub fn run(address: SocketAddr) -> io::Result<()> {
     let Some((identity, peer)) = pair()? else { return Ok(()) };
-    if prompt("Save the verified Windows device on Android. Type listen when ready: ")? != "listen" {
+    if !confirm("Save the verified Windows device on Android. Type listen when ready: ", "listen", "Listen")? {
         return Ok(());
     }
     let listener = TcpListener::bind(address)?;
@@ -113,7 +134,7 @@ pub fn run_webrtc(url: &str, create: bool, action: Action) -> io::Result<()> {
         None
     };
     let room = if create {
-        if prompt("Save the verified device on Android. Type create when ready: ")? != "create" {
+        if !confirm("Save the verified device on Android. Type create when ready: ", "create", "Create room")? {
             return Ok(());
         }
         None
@@ -187,8 +208,11 @@ fn check_connection(
             Action::ReceiveLocation => "one-time location sharing",
             Action::ShareScreen | Action::ControlScreen => "viewing your primary Windows screen",
         };
-        prompt(&format!("Session code {code}. Compare on Android, then type {expected} to approve {label}: "))
-            .is_ok_and(|input| input == expected)
+        confirm(
+            &format!("Session code {code}. Compare on Android, then type {expected} to approve {label}: "),
+            &expected,
+            "Approve session",
+        ).unwrap_or(false)
     })?;
     if matches!(action, Action::Chat) {
         loop {
@@ -221,7 +245,7 @@ fn check_connection(
         receive_file(&mut channel, stream, destination)?;
     } else if matches!(action, Action::ShareScreen | Action::ControlScreen) {
         let input = if matches!(action, Action::ControlScreen) {
-            if prompt("Allow clicks and keyboard input for this session? Type enable input: ")? != "enable input" {
+            if !confirm("Allow clicks and keyboard input for this session? Type enable input: ", "enable input", "Enable input")? {
                 return Err(io::Error::new(io::ErrorKind::PermissionDenied, "remote input declined"));
             }
             let stop = crate::remote_input::StopKey::monitor();
