@@ -4,7 +4,7 @@ use p256::ecdsa::{signature::Signer, Signature, SigningKey, VerifyingKey};
 use p256::pkcs8::{DecodePublicKey, EncodePublicKey};
 use rand_core::OsRng;
 use sha2::{Digest, Sha256};
-use std::io::{self, Read, Write};
+use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::net::{SocketAddr, TcpListener};
 use std::time::Duration;
@@ -106,17 +106,44 @@ pub fn run(address: SocketAddr) -> io::Result<()> {
     drop(listener);
     socket.set_read_timeout(Some(Duration::from_secs(15)))?;
     socket.set_write_timeout(Some(Duration::from_secs(15)))?;
-    check_connection(&mut socket, &identity, &peer, false, Action::Check, None)
+    check_connection(&mut socket, &identity, &peer, false, Action::Check, None, None)
 }
 
 #[derive(Clone, Copy)]
 pub enum Action { Check, Chat, ReceiveFile, SendFile, ReceiveLocation, ShareScreen, ControlScreen }
 
+impl Action {
+    fn invite_mode(self) -> u8 {
+        match self {
+            Self::Check => 1,
+            Self::Chat => 2,
+            Self::ReceiveFile => 3,
+            Self::SendFile => 4,
+            Self::ReceiveLocation => 5,
+            Self::ShareScreen => 6,
+            Self::ControlScreen => 7,
+        }
+    }
+}
+
 pub fn run_webrtc(url: &str, create: bool, action: Action) -> io::Result<()> {
+    run_room(url, create, action, false)
+}
+
+pub fn run_quick_room(url: &str, action: Action) -> io::Result<()> {
+    run_room(url, true, action, true)
+}
+
+fn run_room(url: &str, create: bool, action: Action, quick: bool) -> io::Result<()> {
     if matches!(action, Action::ShareScreen | Action::ControlScreen) && !cfg!(windows) {
         return Err(invalid("screen sharing requires Windows"));
     }
-    let Some((identity, peer)) = pair()? else { return Ok(()) };
+    let (identity, peer) = if quick {
+        (SigningKey::random(&mut OsRng), Vec::new())
+    } else {
+        let Some(paired) = pair()? else { return Ok(()) };
+        paired
+    };
     let destination = if matches!(action, Action::ReceiveFile) {
         let name = prompt("Save the received file to a new path: ")?;
         if name.is_empty() {
@@ -134,7 +161,7 @@ pub fn run_webrtc(url: &str, create: bool, action: Action) -> io::Result<()> {
         None
     };
     let room = if create {
-        if !confirm("Save the verified device on Android. Type create when ready: ", "create", "Create room")? {
+        if !quick && !confirm("Save the verified device on Android. Type create when ready: ", "create", "Create room")? {
             return Ok(());
         }
         None
@@ -150,6 +177,7 @@ pub fn run_webrtc(url: &str, create: bool, action: Action) -> io::Result<()> {
         .args(["-mode", if create { "create" } else { "join" }, "-url", url])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
+        .stderr(if quick { Stdio::piped() } else { Stdio::inherit() })
         .spawn()?;
     let stdin = child.stdin.take().expect("child stdin was piped");
     let stdout = child.stdout.take().expect("child stdout was piped");
@@ -158,7 +186,38 @@ pub fn run_webrtc(url: &str, create: bool, action: Action) -> io::Result<()> {
         writeln!(stream, "{room}")?;
         stream.flush()?;
     }
-    check_connection(&mut stream, &identity, &peer, true, action, destination.as_deref())
+    let (peer, mode) = if quick {
+        let stderr = stream.child.stderr.take().expect("quick invite uses a piped stderr");
+        let mut lines = BufReader::new(stderr);
+        let mut line = String::new();
+        lines.read_line(&mut line)?;
+        let room = line.trim().strip_prefix("Share this private room code with the paired peer: ")
+            .ok_or_else(|| invalid("could not create an invitation at the signaling server"))?;
+        let (id, token) = room.split_once('.').ok_or_else(|| invalid("invalid room code"))?;
+        if [id, token].iter().any(|part| URL_SAFE_NO_PAD.decode(part).map_or(true, |key| key.len() != 32)) {
+            return Err(invalid("invalid room code"));
+        }
+        let public_key = identity.verifying_key().to_public_key_der().map_err(io::Error::other)?;
+        let mode = action.invite_mode();
+        println!("Invite code: nexalink:invite:1:{mode}:{}:{room}:{}",
+            URL_SAFE_NO_PAD.encode(url.as_bytes()), URL_SAFE_NO_PAD.encode(public_key.as_bytes()));
+        println!("Share only with the intended person. Compare the session code before approving.");
+        io::stdout().flush()?;
+        std::thread::spawn(move || { let _ = io::copy(&mut lines, &mut io::stderr()); });
+
+        let mut header = [0; 6];
+        stream.read_exact(&mut header)?;
+        let length = u16::from_be_bytes([header[4], header[5]]) as usize;
+        if &header[..4] != b"NXQ1" || !(1..=512).contains(&length) {
+            return Err(invalid("invalid invitation handshake"));
+        }
+        let mut presented = vec![0; length];
+        stream.read_exact(&mut presented)?;
+        (presented, Some(mode))
+    } else {
+        (peer, None)
+    };
+    check_connection(&mut stream, &identity, &peer, true, action, destination.as_deref(), mode)
 }
 
 struct Bridge {
@@ -197,9 +256,10 @@ fn check_connection(
     await_ack: bool,
     action: Action,
     destination: Option<&Path>,
+    invite_mode: Option<u8>,
 ) -> io::Result<()> {
     let mut replay = HandshakeReplayGuard::new(8).map_err(io::Error::other)?;
-    let mut channel = wire_handshake::respond(stream, identity, peer, &mut replay, |code| {
+    let mut channel = wire_handshake::respond_for_mode(stream, identity, peer, &mut replay, invite_mode, |code| {
         let expected = format!("approve {code}");
         let label = match action {
             Action::Check => "connection check",

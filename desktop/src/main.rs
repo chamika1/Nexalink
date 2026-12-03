@@ -39,6 +39,13 @@ fn main() -> std::process::ExitCode {
         [command, url] if command == "assist-join" => connection_demo::run_webrtc(url, false, Action::ShareScreen),
         [command, url] if command == "control-create" => connection_demo::run_webrtc(url, true, Action::ControlScreen),
         [command, url] if command == "control-join" => connection_demo::run_webrtc(url, false, Action::ControlScreen),
+        [command, url] if command == "webrtc-invite" => connection_demo::run_quick_room(url, Action::Check),
+        [command, url] if command == "chat-invite" => connection_demo::run_quick_room(url, Action::Chat),
+        [command, url] if command == "file-invite" => connection_demo::run_quick_room(url, Action::ReceiveFile),
+        [command, url] if command == "send-invite" => connection_demo::run_quick_room(url, Action::SendFile),
+        [command, url] if command == "location-invite" => connection_demo::run_quick_room(url, Action::ReceiveLocation),
+        [command, url] if command == "assist-invite" => connection_demo::run_quick_room(url, Action::ShareScreen),
+        [command, url] if command == "control-invite" => connection_demo::run_quick_room(url, Action::ControlScreen),
         _ => {
             println!("Usage: nexalink-windows-agent listen <local-ip:port>");
             println!("       nexalink-windows-agent webrtc-create <https-signaling-url>");
@@ -49,6 +56,7 @@ fn main() -> std::process::ExitCode {
             println!("       nexalink-windows-agent send-create|send-join <https-signaling-url>");
             println!("       nexalink-windows-agent assist-create|assist-join <https-signaling-url>");
             println!("       nexalink-windows-agent control-create|control-join <https-signaling-url>");
+            println!("       Replace -create with -invite to create a one-session invite.");
             return if args.is_empty() { std::process::ExitCode::SUCCESS } else { std::process::ExitCode::FAILURE };
         }
     };

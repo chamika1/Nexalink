@@ -18,12 +18,19 @@ internal object WireHandshake {
         localIdentity: ByteArray,
         pinnedPeerIdentity: ByteArray,
         sign: (SessionTranscript) -> ByteArray,
-        confirmCode: (String) -> String?
+        confirmCode: (String) -> String?,
+        invitationMode: Int? = null
     ): AuthenticatedSessionMaterial {
         val reader = DataInputStream(input)
         val writer = DataOutputStream(output)
         val ephemeral = SessionCrypto.ephemeralKeyPair()
         val nonce = ByteArray(32).also(SecureRandom()::nextBytes)
+        if (invitationMode != null) {
+            require(invitationMode in 1..7)
+            nonce[0] = invitationMode.toByte()
+            writer.writeBytes("NXQ1")
+            writer.writeField(localIdentity, 512)
+        }
         writer.write(magic)
         writer.write(nonce)
         writer.writeField(ephemeral.public.encoded, 2048)
@@ -57,12 +64,13 @@ internal object WireHandshake {
         input: InputStream,
         output: OutputStream,
         peer: TrustedPeerStore.Peer,
-        confirmCode: (String) -> String?
+        confirmCode: (String) -> String?,
+        invitationMode: Int? = null
     ): AuthenticatedSessionMaterial = initiate(
         input, output, DeviceIdentityStore().publicKey().encoded,
         Base64.getUrlDecoder().decode(peer.publicKey),
         { Base64.getUrlDecoder().decode(SessionAuthenticator().sign(it)) },
-        confirmCode
+        confirmCode, invitationMode
     )
 
     fun respondWithKeystore(

@@ -36,6 +36,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.material3.Button
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -52,6 +53,7 @@ import com.nexalink.app.protocol.ApprovedOutboundConnection
 import com.nexalink.app.security.SessionConsent
 import com.nexalink.app.security.SessionCapability
 import com.nexalink.app.security.WireHandshake
+import com.nexalink.app.security.QuickInvite
 import com.nexalink.app.protocol.SecureFrame
 import com.nexalink.app.protocol.receiveDownload
 import com.nexalink.app.rtc.Rendezvous
@@ -85,7 +87,8 @@ internal fun ConnectionCheck(
     screen: Boolean = false,
     windowsScreen: Boolean = false,
     ongoingLocation: Boolean = false,
-    remoteInput: Boolean = false
+    remoteInput: Boolean = false,
+    quickInvite: QuickInvite? = null
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -167,8 +170,8 @@ internal fun ConnectionCheck(
         pending = approval
         val addressInput = host.trim()
         val portInput = port.toIntOrNull()
-        val serverUrl = signalingUrl.trim()
-        val privateCode = roomCode.trim()
+        val serverUrl = quickInvite?.server ?: signalingUrl.trim()
+        val privateCode = quickInvite?.room ?: roomCode.trim()
         val file = selectedFile
         val name = downloadName.trim()
         receivedCoordinates = null
@@ -209,7 +212,9 @@ internal fun ConnectionCheck(
                             val material = if ((location || (screen && !windowsScreen)) && receiving) {
                                 WireHandshake.respondWithKeystore(stream.input, stream.output, peer, confirm)
                             } else {
-                                WireHandshake.initiateWithKeystore(stream.input, stream.output, peer, confirm)
+                                WireHandshake.initiateWithKeystore(
+                                    stream.input, stream.output, peer, confirm, quickInvite?.mode?.id
+                                )
                             }
                             check(material.peerId == peer.id)
                             val consent = SessionConsent()
@@ -507,18 +512,24 @@ internal fun ConnectionCheck(
             }
         }
         if (internet) {
-            OutlinedTextField(signalingUrl, { signalingUrl = it.take(512) },
-                label = { Text("HTTPS signaling URL") }, singleLine = true,
-                enabled = pending == null, modifier = Modifier.fillMaxWidth())
-            val ready = signalingUrl.startsWith("https://") && pending == null &&
+            val prepared = pending == null &&
                 (!chat || (message.isNotBlank() && message.trim().toByteArray().size <= 4096)) &&
                 (!fileTransfer || if (receiving) downloadName.isNotBlank() else selectedFile != null) &&
                 (!location || receiving || hasLocationPermission)
-            Button(enabled = ready, onClick = { start(true) }) { Text("Create room") }
-            OutlinedTextField(roomCode, { roomCode = it.take(128) },
-                label = { Text("Private room code") }, singleLine = true,
-                enabled = pending == null, modifier = Modifier.fillMaxWidth())
-            Button(enabled = ready && roomCode.isNotBlank(), onClick = { start(false) }) { Text("Join room") }
+            if (quickInvite != null) {
+                Text(quickInvite.mode.label, style = MaterialTheme.typography.titleMedium)
+                Button(enabled = prepared, onClick = { start(false) }) { Text("Connect to Windows") }
+            } else {
+                OutlinedTextField(signalingUrl, { signalingUrl = it.take(512) },
+                    label = { Text("HTTPS signaling URL") }, singleLine = true,
+                    enabled = pending == null, modifier = Modifier.fillMaxWidth())
+                val ready = signalingUrl.startsWith("https://") && prepared
+                Button(enabled = ready, onClick = { start(true) }) { Text("Create room") }
+                OutlinedTextField(roomCode, { roomCode = it.take(128) },
+                    label = { Text("Private room code") }, singleLine = true,
+                    enabled = pending == null, modifier = Modifier.fillMaxWidth())
+                Button(enabled = ready && roomCode.isNotBlank(), onClick = { start(false) }) { Text("Join room") }
+            }
             if (invite.isNotEmpty()) {
                 Button(onClick = {
                     context.getSystemService(ClipboardManager::class.java)?.setPrimaryClip(

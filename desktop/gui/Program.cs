@@ -26,6 +26,7 @@ internal sealed class NexaLinkWindow : Form
     private readonly TextBox response = new TextBox();
     private readonly Button submit = MakeButton("Continue", true);
     private readonly Button start = MakeButton("Start session", true);
+    private readonly Button copyInvite = MakeButton("Copy invite", false);
     private readonly Button stop = MakeButton("Stop", false);
     private readonly Button browse = MakeButton("Browse…", false);
     private readonly Label status = new Label();
@@ -35,6 +36,7 @@ internal sealed class NexaLinkWindow : Form
     private SessionJob job;
     private bool waiting;
     private string confirmation;
+    private string inviteCode;
     private bool stdoutEnded;
     private bool stderrEnded;
 
@@ -74,7 +76,7 @@ internal sealed class NexaLinkWindow : Form
         layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 112));
         layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
         layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 96));
-        layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 27));
+        layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 35));
         Controls.Add(layout);
 
         var heading = new Label {
@@ -93,11 +95,23 @@ internal sealed class NexaLinkWindow : Form
             "Connection check", "Encrypted chat", "Receive file from Android", "Send file to Android",
             "Receive approximate location", "Share Windows screen", "Share screen with remote input"
         });
-        role.Items.AddRange(new object[] { "Create room", "Join room" });
+        role.Items.AddRange(new object[] { "Quick invite", "Create room", "Join room" });
         InitializeChoice(mode);
         InitializeChoice(role);
         StyleField(address);
         address.AccessibleName = "HTTPS signaling URL";
+        address.Text = Environment.GetEnvironmentVariable("NEXALINK_SIGNALING_URL") ?? "";
+        if (address.Text.Length == 0)
+        {
+            string config = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "signaling-url.txt");
+            try
+            {
+                var file = new FileInfo(config);
+                if (file.Exists && file.Length <= 512) address.Text = File.ReadAllText(config).Trim();
+            }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+        }
         var setup = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 4, RowCount = 2 };
         setup.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 36));
         setup.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 17));
@@ -149,7 +163,18 @@ internal sealed class NexaLinkWindow : Form
         status.Text = "Ready";
         status.ForeColor = Muted;
         status.Dock = DockStyle.Fill;
-        layout.Controls.Add(status);
+        var footer = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1 };
+        footer.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        footer.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 112));
+        footer.Controls.Add(status, 0, 0);
+        footer.Controls.Add(copyInvite, 1, 0);
+        layout.Controls.Add(footer);
+        copyInvite.Enabled = false;
+        copyInvite.Click += (sender, args) => {
+            if (inviteCode == null) return;
+            try { Clipboard.SetText(inviteCode); status.Text = "Private invite copied."; }
+            catch (ExternalException) { status.Text = "Clipboard is busy. Select the code in session activity."; }
+        };
 
         start.Click += (sender, args) => StartSession();
         stop.Click += (sender, args) => Finish("Session stopped.");
@@ -229,7 +254,8 @@ internal sealed class NexaLinkWindow : Form
             var sessionOutput = output = new ConcurrentQueue<Line>();
             stdoutEnded = stderrEnded = false;
             job = new SessionJob();
-            string action = Commands[mode.SelectedIndex] + (role.SelectedIndex == 0 ? "-create" : "-join");
+            string suffix = new[] { "-invite", "-create", "-join" }[role.SelectedIndex];
+            string action = Commands[mode.SelectedIndex] + suffix;
             process = new Process { StartInfo = new ProcessStartInfo {
                 FileName = agent,
                 // AbsoluteUri escapes embedded spaces and quotes. The command is selected locally.
@@ -291,7 +317,16 @@ internal sealed class NexaLinkWindow : Form
                 prompt.Text = fields[2];
                 SetWaiting(true);
             }
-            else Append(line.Text);
+            else
+            {
+                Append(line.Text);
+                if (!line.Error && line.Text.StartsWith("Invite code: nexalink:invite:1:", StringComparison.Ordinal))
+                {
+                    inviteCode = line.Text.Substring("Invite code: ".Length);
+                    copyInvite.Enabled = true;
+                    status.Text = "Invite ready. Share it privately.";
+                }
+            }
         }
         if (process != null && process.HasExited)
         {
@@ -357,6 +392,8 @@ internal sealed class NexaLinkWindow : Form
     private void Finish(string message)
     {
         timer.Stop();
+        copyInvite.Enabled = false;
+        inviteCode = null;
         if (process != null)
         {
             try { if (!process.HasExited) process.Kill(); }

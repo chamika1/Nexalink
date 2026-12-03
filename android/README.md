@@ -58,3 +58,7 @@ On paired Android phones, choose **Share live with Android** on the sender and *
 ## Control a Windows screen
 
 Use **Control Windows** for the verified PC. After both people approve the session code, wait for the Windows operator to explicitly enable input. Tap the preview to left-click, use the arrow, Backspace, Tab and Enter buttons, or send text. Select **End control** to stop. The short screen-view limit also applies to control.
+
+## Join using a Windows invite
+
+Ask the intended Windows user to create a **Quick invite**, then open **Devices → Join with invite code**. Paste the full code, review the requested action, and connect. Compare the displayed session code with Windows before approving. The invite includes the network setup information and expires with the room.

@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Button
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.MaterialTheme
@@ -51,6 +52,8 @@ import com.nexalink.app.ui.PeerCard
 import com.nexalink.app.ui.Entrance
 import com.nexalink.app.ui.ConnectionCheck
 import com.nexalink.app.security.TrustedPeerStore
+import com.nexalink.app.security.InviteMode
+import com.nexalink.app.security.QuickInvite
 
 private enum class HomeTab(
     val title: String,
@@ -78,7 +81,12 @@ class MainActivity : ComponentActivity() {
 private fun NexaLinkHome() {
     var selected by rememberSaveable { mutableStateOf(HomeTab.DEVICES) }
     var showPairing by rememberSaveable { mutableStateOf(false) }
-    BackHandler(showPairing) { showPairing = false }
+    var quickInvite by remember { mutableStateOf<QuickInvite?>(null) }
+    var inviteDialog by rememberSaveable { mutableStateOf(false) }
+    BackHandler(showPairing || quickInvite != null) {
+        showPairing = false
+        quickInvite = null
+    }
     val colors = MaterialTheme.colorScheme
     Scaffold(
         containerColor = colors.background,
@@ -101,7 +109,7 @@ private fun NexaLinkHome() {
                 HomeTab.entries.forEach { tab ->
                     NavigationBarItem(
                         selected = selected == tab,
-                        onClick = { selected = tab; showPairing = false },
+                        onClick = { selected = tab; showPairing = false; quickInvite = null },
                         icon = { Glyph(tab.glyph, Modifier.size(23.dp)) },
                         label = { Text(tab.title) },
                         colors = NavigationBarItemDefaults.colors(
@@ -114,28 +122,85 @@ private fun NexaLinkHome() {
             }
         }
     ) { padding ->
-        key(selected, showPairing) {
+        key(selected, showPairing, quickInvite) {
             Entrance(
                 Modifier.fillMaxSize().padding(padding)
                     .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
                     .padding(horizontal = 20.dp)
             ) {
-                if (showPairing) {
+                val invited = quickInvite
+                if (invited != null) {
+                    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = 20.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        TextButton(onClick = { quickInvite = null }) { Text("‹  Back to devices") }
+                        val mode = invited.mode
+                        val screen = mode == InviteMode.VIEW || mode == InviteMode.CONTROL
+                        ConnectionCheck(
+                            invited.peer, internet = true, chat = mode == InviteMode.CHAT,
+                            fileTransfer = mode == InviteMode.SEND_FILE || mode == InviteMode.RECEIVE_FILE,
+                            location = mode == InviteMode.LOCATION,
+                            receiving = screen || mode == InviteMode.RECEIVE_FILE,
+                            screen = screen, windowsScreen = screen,
+                            remoteInput = mode == InviteMode.CONTROL, quickInvite = invited
+                        )
+                    }
+                } else if (showPairing) {
                     Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         TextButton(onClick = { showPairing = false }) { Text("‹  Back to devices") }
                         Text("Pair a device", style = MaterialTheme.typography.headlineMedium)
                         PairingScreen()
                     }
                 } else {
-                    PairedDevices(selected, onPair = { selected = HomeTab.DEVICES; showPairing = true })
+                    PairedDevices(
+                        selected,
+                        onPair = { selected = HomeTab.DEVICES; showPairing = true },
+                        onInvite = { inviteDialog = true }
+                    )
                 }
             }
         }
     }
+    if (inviteDialog) {
+        InviteDialog(
+            onDismiss = { inviteDialog = false },
+            onJoin = { inviteDialog = false; quickInvite = it }
+        )
+    }
 }
 
 @Composable
-private fun PairedDevices(tab: HomeTab, onPair: () -> Unit) {
+private fun InviteDialog(onDismiss: () -> Unit, onJoin: (QuickInvite) -> Unit) {
+    var code by remember { mutableStateOf("") }
+    var error by remember { mutableStateOf<String?>(null) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Join with invite code") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Paste the code shared by the Windows user.")
+                OutlinedTextField(code, { code = it.take(1800); error = null },
+                    label = { Text("Invite code") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+            }
+        },
+        confirmButton = {
+            Button(enabled = code.isNotBlank(), onClick = {
+                val invite = runCatching { QuickInvite.parse(code) }.getOrNull()
+                if (invite == null) {
+                    error = "Invalid invite code. Copy the full code from Windows."
+                } else if (invite.mode == InviteMode.RECEIVE_FILE && Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+                    error = "Receiving files requires Android 10 or newer."
+                } else {
+                    onJoin(invite)
+                }
+            }) { Text("Continue") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
+    )
+}
+
+@Composable
+private fun PairedDevices(tab: HomeTab, onPair: () -> Unit, onInvite: () -> Unit) {
     val chat = tab == HomeTab.CHAT
     val location = tab == HomeTab.LOCATION
     val context = LocalContext.current
@@ -173,7 +238,8 @@ private fun PairedDevices(tab: HomeTab, onPair: () -> Unit) {
     ) {
         PageHeader(tab.heading, tab.description, tab.glyph)
         if (tab == HomeTab.DEVICES) {
-            Button(onClick = onPair, modifier = Modifier.fillMaxWidth()) { Text("＋  Pair a device") }
+            Button(onClick = onInvite, modifier = Modifier.fillMaxWidth()) { Text("Join with invite code") }
+            TextButton(onClick = onPair) { Text("Pair a trusted device") }
         }
         if (peers.isEmpty()) {
             Surface(shape = MaterialTheme.shapes.large, color = MaterialTheme.colorScheme.surface) {

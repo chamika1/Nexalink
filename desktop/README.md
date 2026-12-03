@@ -53,3 +53,14 @@ Download the Windows Actions artifact and extract all three executables into one
 The lower panel prompts for each response. Use **Browse…** to choose a file or destination. Confirm fingerprint and session codes on both devices before clicking the corresponding approval button. Remote control still requires a separate input approval. Use **Stop** to close the companion and its WebRTC bridge, and **F12** on the Windows keyboard to revoke input during remote control.
 
 The interface runs the same companion and uses a temporary Windows identity for each session. The terminal commands above remain available.
+
+## Connect Windows and Android using one invite
+
+1. Open `NexaLink.exe`, select a session and leave the room role on **Quick invite**. Start the session. The creator needs a reachable HTTPS signaling server.
+2. Click **Copy invite** and share the full code privately with the intended Android user. The code includes the signaling address, a short-lived room credential, the Windows public key for this session, and the requested action.
+3. On Android, open **Devices → Join with invite code**, paste the code, and tap **Continue → Connect to Windows**. Prepare a file or message first if the chosen action requires one.
+4. Compare the session codes on both devices before approving. Windows prompts for separate input approval in control mode.
+
+The joining user does not enter a signaling URL or do a separate pairing exchange. The approval only applies to the current session and does not save a trusted device. Either device can be on a different network. The preview currently needs a direct ICE route.
+
+When distributing the Windows package, the operator can place a `signaling-url.txt` file with the service's HTTPS URL next to `NexaLink.exe`, or set `NEXALINK_SIGNALING_URL` ahead of time. A hosted signaling service is needed to provide a default URL for users.
