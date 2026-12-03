@@ -42,7 +42,9 @@ jobs:
         shell: pwsh
         run: |
           $compiler = Join-Path $env:WINDIR 'Microsoft.NET/Framework64/v4.0.30319/csc.exe'
-          & $compiler /nologo /target:winexe /optimize+ /out:target/release/NexaLink.exe /r:System.Windows.Forms.dll /r:System.Drawing.dll gui/Program.cs
+          $source = (Resolve-Path 'gui\Program.cs').Path
+          $target = Join-Path (Get-Location).Path 'target\release\NexaLink.exe'
+          & $compiler '/nologo' '/target:winexe' '/optimize+' '/codepage:65001' "/out:$target" '/r:System.Windows.Forms.dll' '/r:System.Drawing.dll' $source
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Smoke test Windows desktop UI
         shell: pwsh
