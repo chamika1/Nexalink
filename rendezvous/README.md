@@ -18,3 +18,11 @@ The room credentials grant access only to signaling. Before exchanging user data
 ## Integration status
 
 The signaling service and its HTTP tests are implemented. The Windows companion and Android app can create or join WebRTC rooms. Physical-device testing across separate networks is pending. Direct internet connections will require ICE with STUN. Some NAT and firewall combinations prevent direct traffic. For those cases, strictly direct mode must report that no route is available. An optional TURN fallback can carry encrypted traffic if relay operation is acceptable.
+
+## Deploy on Render Free
+
+The root `render.yaml` defines one free Web Service and no database. Create a Render Blueprint from the `codex/render-signaling` branch. Select your Render workspace and confirm the free service, then wait for it to become live. Render terminates HTTPS and forwards requests to the service on its assigned port.
+
+Check that the service's HTTPS address followed by `/healthz` returns HTTP 204. Use the base URL as `NEXALINK_SIGNALING_URL` when packaging the Windows build. The current Windows app can also read the URL from a one-line `signaling-url.txt` beside the executables. Android users receive the URL in the invite code.
+
+The Free service can sleep when idle and can drop in-memory rooms on a restart. The Windows room creator checks service health before opening the room and allows up to 100 seconds for wake-up. Use the proxy listener only behind an HTTPS-terminating proxy that controls the forwarded protocol header.

@@ -73,6 +73,20 @@ func (s signaling) exchange(ctx context.Context, method, path, token string, bod
 	return payload, reply.StatusCode, nil
 }
 
+// Wake a development host using a safe GET before creating a room.
+func (s signaling) warmUp(ctx context.Context) error {
+	ctx, cancel := context.WithTimeout(ctx, 100*time.Second)
+	defer cancel()
+	client := *s.client
+	client.Timeout = 100 * time.Second
+	warm := signaling{s.base, &client}
+	_, status, err := warm.exchange(ctx, http.MethodGet, "/healthz", "", nil)
+	if err != nil && status != http.StatusNotFound {
+		return err
+	}
+	return nil
+}
+
 func (s signaling) create(ctx context.Context) (credentials, error) {
 	raw, status, err := s.exchange(ctx, http.MethodPost, "/rooms", "", nil)
 	if err != nil {

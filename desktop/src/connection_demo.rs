@@ -173,6 +173,7 @@ fn run_room(url: &str, create: bool, action: Action, quick: bool) -> io::Result<
     } else {
         "nexalink-rtcbridge"
     });
+    if quick { println!("Connecting to the signaling service. A sleeping host may take a minute to wake."); }
     let mut child = Command::new(binary)
         .args(["-mode", if create { "create" } else { "join" }, "-url", url])
         .stdin(Stdio::piped())

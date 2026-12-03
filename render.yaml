@@ -1,0 +1,12 @@
+services:
+  - type: web
+    name: nexalink-rendezvous
+    runtime: go
+    plan: free
+    rootDir: rendezvous
+    buildCommand: go build -o nexalink-rendezvous .
+    startCommand: ./nexalink-rendezvous -listen "0.0.0.0:$PORT" -behind-https-proxy
+    healthCheckPath: /healthz
+    envVars:
+      - key: GO_VERSION
+        value: 1.24.13

@@ -50,6 +50,7 @@ func token() string {
 
 func (s *rendezvous) routes() http.Handler {
 	mux := http.NewServeMux()
+	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
 	mux.HandleFunc("POST /rooms", s.create)
 	mux.HandleFunc("PUT /rooms/{id}/{side}", s.exchange)
 	mux.HandleFunc("GET /rooms/{id}/{side}", s.exchange)
@@ -162,16 +163,35 @@ func (s *rendezvous) exchange(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
+func behindHTTPSProxy(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !(r.Method == http.MethodGet && r.URL.Path == "/healthz") &&
+			r.Header.Get("X-Forwarded-Proto") != "https" {
+			http.Error(w, "HTTPS required", http.StatusForbidden)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
 func main() {
 	address := flag.String("listen", "127.0.0.1:8080", "listen address")
 	cert := flag.String("tls-cert", "", "TLS certificate file")
 	key := flag.String("tls-key", "", "TLS private key file")
+	proxy := flag.Bool("behind-https-proxy", false, "allow HTTP from a trusted HTTPS-terminating proxy")
 	flag.Parse()
 	state := &rendezvous{rooms: make(map[string]*room), now: time.Now}
 	server := &http.Server{
 		Addr: *address, Handler: state.routes(), ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout: 10 * time.Second, WriteTimeout: 10 * time.Second, IdleTimeout: 15 * time.Second,
 		MaxHeaderBytes: 8192,
+	}
+	if *proxy {
+		if *cert != "" || *key != "" {
+			log.Fatal("choose either local TLS or HTTPS proxy mode")
+		}
+		server.Handler = behindHTTPSProxy(server.Handler)
+		log.Fatal(server.ListenAndServe())
 	}
 	if *cert != "" || *key != "" {
 		log.Fatal(server.ListenAndServeTLS(*cert, *key))

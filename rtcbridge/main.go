@@ -148,6 +148,9 @@ func run() error {
 	var keys credentials
 	create := *mode == "create"
 	if create {
+		if err := server.warmUp(ctx); err != nil {
+			return err
+		}
 		keys, err = server.create(ctx)
 		if err != nil {
 			return err

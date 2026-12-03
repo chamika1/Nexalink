@@ -429,7 +429,9 @@ internal sealed class NexaLinkWindow : Form
         confirmation = null;
         submit.Text = "Continue";
         SetWaiting(false);
-        mode.Enabled = role.Enabled = address.Enabled = start.Enabled = true;
+        mode.Enabled = role.Enabled = address.Enabled = true;
+        Uri configured;
+        start.Enabled = TrySignalingAddress(address.Text, out configured);
         stop.Enabled = false;
         prompt.Text = "Choose a session to begin.";
         status.Text = message;

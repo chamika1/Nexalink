@@ -46,3 +46,24 @@ func TestPrivateOfferAndAnswer(t *testing.T) {
 	now = now.Add(roomLifetime)
 	expect("GET", answer, keys.Initiator, "", 404, "")
 }
+
+func TestProxyRequiresForwardedHTTPSExceptForHealth(t *testing.T) {
+	handler := behindHTTPSProxy((&rendezvous{rooms: make(map[string]*room), now: time.Now}).routes())
+	for _, step := range []struct {
+		method, path, protocol string
+		want                   int
+	}{
+		{"GET", "/healthz", "", http.StatusNoContent},
+		{"POST", "/rooms", "http", http.StatusForbidden},
+		{"POST", "/rooms", "", http.StatusForbidden},
+		{"POST", "/rooms", "https", http.StatusCreated},
+	} {
+		req := httptest.NewRequest(step.method, step.path, nil)
+		req.Header.Set("X-Forwarded-Proto", step.protocol)
+		out := httptest.NewRecorder()
+		handler.ServeHTTP(out, req)
+		if out.Code != step.want {
+			t.Fatalf("%s %s (%q) returned %d, want %d", step.method, step.path, step.protocol, out.Code, step.want)
+		}
+	}
+}
