@@ -61,6 +61,9 @@ jobs:
           NEXALINK_SIGNALING_URL: ${{ vars.NEXALINK_SIGNALING_URL }}
         run: |
           $value = ("$env:NEXALINK_SIGNALING_URL").Trim()
+          if (-not $value -and (Test-Path 'gui/signaling-url.txt')) {
+            $value = (Get-Content 'gui/signaling-url.txt' -Raw).Trim()
+          }
           if (-not $value) {
             Write-Host 'Building an unconfigured development package.'
             exit 0

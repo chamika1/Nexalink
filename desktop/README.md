@@ -63,7 +63,7 @@ The interface runs the same companion and uses a temporary Windows identity for 
 
 The joining user does not enter a signaling URL or do a separate pairing exchange. The approval only applies to the current session and does not save a trusted device. Either device can be on a different network. The preview currently needs a direct ICE route.
 
-When distributing the Windows package, the operator can place a `signaling-url.txt` file with the service's HTTPS URL next to `NexaLink.exe`, or set `NEXALINK_SIGNALING_URL` ahead of time. A hosted signaling service is needed to provide a default URL for users.
+The hosted preview package includes `signaling-url.txt` so the creator can start a session without typing the URL. The file points to the [NexaLink Render service](https://nexalink-rendezvous.onrender.com/healthz). Keep it alongside the three executables when extracting the ZIP. Self-hosted deployments can replace the file or set `NEXALINK_SIGNALING_URL`.
 
 ### Preconfigure distributions
 
